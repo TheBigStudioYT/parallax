@@ -2,6 +2,8 @@
 
 Run standalone Quest apps on a Windows PC (working name). See [PLAN.md](PLAN.md).
 
+**Download:** get `parallax-host.exe` from the [latest release](https://github.com/TheBigStudioYT/parallax/releases/latest). Right now it only opens an empty window.
+
 ## Build on Windows
 
 Needs [Visual Studio 2022](https://visualstudio.microsoft.com/) with the "Desktop development with C++" workload (it includes CMake).

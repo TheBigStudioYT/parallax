@@ -1,6 +1,12 @@
-add_executable(parallax-host src/main.cpp)
+if(NOT WIN32)
+  message(FATAL_ERROR "parallax-host is Windows-only. Build on Windows or use cmake/mingw-w64.cmake.")
+endif()
+
+# WIN32 = a windowed app with no console window.
+add_executable(parallax-host WIN32 src/main.cpp)
+target_compile_definitions(parallax-host PRIVATE UNICODE _UNICODE)
 
 if(MINGW)
-  # Bundle the C++ runtime so the .exe runs on Windows without extra DLLs.
-  target_link_options(parallax-host PRIVATE -static)
+  # -municode for wWinMain; -static bundles the C++ runtime so no extra DLLs are needed.
+  target_link_options(parallax-host PRIVATE -municode -static)
 endif()
