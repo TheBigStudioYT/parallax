@@ -1,1 +1,18 @@
-# parallax
+# Parallax
+
+Run standalone Quest apps on a Windows PC (working name). See [PLAN.md](PLAN.md).
+
+## Build on Windows
+
+Needs [Visual Studio 2022](https://visualstudio.microsoft.com/) with the "Desktop development with C++" workload (it includes CMake).
+From a "Developer Command Prompt for VS 2022":
+
+    cmake -S . -B build
+    cmake --build build --config Release
+
+The program is at `build\host\Release\parallax-host.exe`.
+
+## Cross-compile from Linux
+
+    cmake -S . -B build-windows -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DCMAKE_BUILD_TYPE=Release
+    cmake --build build-windows

@@ -1,0 +1,181 @@
+# Parallax — Project Plan
+
+> **Working name.** Don't use "Horizon", "Quest" or "Meta" in the final product name; they are Meta trademarks.
+
+## 1. Goal
+
+Run standalone Quest 3 apps (Android APKs) on a Windows PC, with:
+
+- **VR mode:** play through any PC VR headset via OpenXR (SteamVR, Meta Link, etc.).
+- **Desktop mode:** play flat on a monitor with keyboard/mouse or gamepad standing in for the headset and controllers.
+- **Mocap:** feed real full-body tracking (SlimeVR, Vive trackers, or a plain webcam) into games that use Quest body tracking.
+
+Parallax is a **compatibility layer** (in the spirit of Wine/Proton), not a hardware emulator. We don't emulate the XR2 Gen 2 chip or boot Meta's firmware. We run the app's Android code and reimplement the Meta-specific APIs it calls.
+
+## 2. Ground rules (legal and ethical)
+
+These are part of the design, not afterthoughts:
+
+1. **No Meta code or firmware is copied or redistributed.** All Meta-API support is written clean-room from public documentation (the OpenXR registry and Meta's public developer docs).
+2. **Users supply their own APKs**, extracted from content they own or built themselves. Parallax never downloads, hosts or shares apps.
+3. **No DRM or entitlement bypass.** The Meta Platform SDK's entitlement checks are never faked. Apps that require them are marked unsupported.
+4. Use open-source components with compatible licenses, and track every dependency's license in `THIRD_PARTY.md`.
+
+## 3. Architecture
+
+```
+┌──────────────────────── Windows PC ─────────────────────────────────┐
+│                                                                     │
+│  ┌──────────── Android guest (emulator / VM) ──────────────┐        │
+│  │  Quest APK (arm64 → x86_64 via ARM translation)         │        │
+│  │     │  OpenXR calls (+ XR_FB_* / XR_META_* extensions)  │        │
+│  │     ▼                                                   │        │
+│  │  Parallax Runtime  (OpenXR runtime, Monado-based)       │        │
+│  │     • core OpenXR + Meta extension implementations      │        │
+│  │     • swapchains backed by guest GPU (gfxstream)        │        │
+│  └─────┬───────────────────────────────▲───────────────────┘        │
+│        │ frames + layer info            │ poses, input, body joints │
+│        ▼                                │                           │
+│  ┌──────────────── Parallax Host (Windows, C++) ──────────────┐     │
+│  │  • OpenXR *app* talking to SteamVR / Meta Link runtime     │     │
+│  │  • Desktop mode: flat window + KB/mouse → fake HMD/ctrl    │     │
+│  │  • Mocap hub: SlimeVR / VMC / webcam pose → body skeleton  │     │
+│  └────────────────────────────────────────────────────────────┘     │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### Components
+
+| Component | What it does | Starting point |
+|---|---|---|
+| **Guest environment** | Runs arm64 Android apps on x86_64 Windows | Android Emulator (AVD) x86_64 image with ARM translation; later maybe a custom AOSP image |
+| **Parallax Runtime** | OpenXR runtime inside Android that apps load | Fork of **Monado** (Boost license, already supports Android) |
+| **Bridge protocol** | Moves poses and input in, frames out | Custom low-latency protocol over the emulator's pipe/gRPC or virtio; shared GPU memory later |
+| **Parallax Host** | Windows app that is a normal OpenXR client to SteamVR, or a flat window | C++20, OpenXR SDK, D3D11/Vulkan |
+| **Mocap hub** | Merges tracker/camera data into a Quest-format body skeleton | SlimeVR server / VMC protocol input; MediaPipe Pose for webcam |
+| **Compat database** | Tracks per-app status, needed extensions and workarounds | JSON in repo, community-editable later |
+
+### Things to know about how Quest apps load OpenXR
+
+- Most modern Quest apps use OpenXR through either the **Khronos loader** or **Meta's own loader** bundled in the APK.
+- The Khronos Android loader finds the active runtime through the standard *runtime broker*. Parallax installs as that runtime.
+- Apps that bundle Meta's loader may only look for Meta's runtime. For those we need a **loader shim**, a Parallax-supplied `libopenxr_loader.so` that the user's APK is repacked to use locally. Research spike R3 decides how.
+- Legacy **VrApi** apps (pre-2022) are out of scope for v1.
+
+## 4. Phases
+
+### Phase 0: Research spikes (≈ 3–4 weeks)
+
+Each spike ends in a short write-up in `docs/spikes/`.
+
+| # | Question | Pass criteria |
+|---|---|---|
+| R1 | Can the Android Emulator run an arm64 OpenXR APK with an installable runtime and acceptable GPU (Vulkan/GLES) support? | `hello_xr` (Android, arm64) starts and reaches `xrCreateSession` against a stub runtime |
+| R2 | How do we get rendered frames out of the guest fast? | Measure (a) readback + copy and (b) host-side texture sharing through gfxstream. Record latency and FPS for each |
+| R3 | How do Meta-loader apps find their runtime? | A test app with Meta's loader loads Parallax's runtime via the shim |
+| R4 | Which OpenXR extensions do real Quest apps ask for? | A logging runtime records `xrEnumerateInstanceExtensionProperties` and `xrCreateInstance` requests from 10+ APKs you own; produce a frequency table |
+| R5 | Windows on ARM (Snapdragon X) PCs could run arm64 code natively, with no translation. Worth a secondary target? | Yes/no recommendation |
+
+### Phase 1: MVP, "hello_xr on SteamVR" (≈ 2–3 months)
+
+- Monado-based Parallax Runtime installed in the Android guest.
+- Bridge v1: poses and controller input into the guest; frames out via readback (slow is fine).
+- Parallax Host: OpenXR client on Windows that shows guest frames in a real headset.
+- Desktop mode: flat window, WASD + mouse look moves the virtual head, and keys drive virtual controllers.
+- Controller interaction profiles: `/interaction_profiles/oculus/touch_controller` and `/interaction_profiles/meta/touch_controller_plus` (Quest 3), remapped to whatever the PC controllers are.
+
+**Done when:** `hello_xr` and one Godot or Unity sample you built for Quest run in a PC headset with head and controller tracking, at any frame rate.
+
+### Phase 2: Performance (≈ 2–3 months)
+
+- Zero-copy (or single-copy) frame path chosen from R2.
+- Pose prediction and timing so motion-to-photon latency stays under 30 ms (target 20 ms).
+- Support the common rendering features: multiview, foveation requests (accept and ignore at first), `XR_FB_display_refresh_rate`, `XR_FB_color_space`.
+
+**Done when:** a sample scene holds 72–90 FPS at Quest-level resolution on a mid-range GPU.
+
+### Phase 3: Meta extension coverage (ongoing)
+
+Order of work comes from the R4 frequency table. Likely early wins:
+
+| Extension(s) | Plan |
+|---|---|
+| `XR_EXT_hand_tracking`, `XR_FB_hand_tracking_aim/mesh/capsules` | From PC hand tracking (Index knuckles, Leap/Ultraleap) or synthesized from controllers |
+| `XR_FB_passthrough` | Desktop: solid color or virtual room. VR: the host headset's passthrough if available, else a virtual room |
+| `XR_FB_scene`, `XR_FB_spatial_entity*` | A user-configurable fake room (walls, floor, desk), saved per setup |
+| `XR_FB_body_tracking`, `XR_META_body_tracking_full_body` | Driven by the mocap hub (Phase 4); estimated from head and hands until then |
+| `XR_META_performance_metrics`, misc. | Plausible values or no-op |
+
+Also in this phase: the compat database and a test matrix of open-source and self-built apps.
+
+### Phase 4: Mocap, the unique feature (≈ 2–3 months)
+
+- **Inputs:** SlimeVR (via its server's output), the VMC protocol (covers many tracker setups), SteamVR trackers, and a webcam via MediaPipe Pose (33 landmarks).
+- **Solver:** retarget any input onto the Quest body-tracking joint sets (70 joints for `XR_FB_body_tracking` and 84 joints for full body), with IK to fill gaps and smoothing for webcam noise.
+- **Calibration:** a T-pose plus height and arm-span step in the host UI.
+- **Bonus:** inject leg tracking into games that only expect upper-body data, as an opt-in.
+
+**Done when:** a test app that visualizes the body-tracking API shows correct full-body motion from (a) SlimeVR and (b) a single webcam.
+
+### Phase 5: Usability (ongoing)
+
+- Launcher: add APK → check compatibility → one-click launch.
+- Per-app profiles: controller remaps, resolution, mocap on/off.
+- Installer, logs, crash reports, docs.
+
+## 5. Tech stack
+
+- **Languages (decided):**
+  | Part | Language | Why |
+  |---|---|---|
+  | Runtime (Android) | **C** + C++ | Monado, which we fork, is written in C. OpenXR is a C API, and the runtime must be a native `.so` |
+  | Host (Windows) | **C++20** | OpenXR SDK, Vulkan/D3D11 and low-latency code |
+  | Bridge protocol | **C++20** with a plain C header | Shared by the runtime and host |
+  | Android glue | **Kotlin** | Runtime broker, service and install glue (small) |
+  | Mocap | **Python** prototype, then **C++** | MediaPipe is quick to try in Python; final solver lives in the host |
+  | Launcher UI (Phase 5) | C++ (Qt or Dear ImGui); C# optional | Decide later; not on the critical path |
+  | Tooling and scripts | **Python** | APK inspection, test runners |
+  Meta doesn't require any language for apps (games use Unity/C#, Unreal/C++, Godot or native C++), but whatever they're written in, they all reach us through OpenXR's C API, so it doesn't matter to us.
+- **Graphics:** Vulkan first (Quest apps are mostly Vulkan now), GLES later. D3D11/Vulkan on the host.
+- **Build:** CMake + Android NDK, vcpkg on Windows. CI on GitHub Actions (Windows + Linux runners).
+- **Key dependencies:** OpenXR SDK, Monado, Android Emulator / AOSP, MediaPipe, SlimeVR (protocol only).
+
+## 6. Proposed repo layout
+
+```
+parallax/
+├── runtime/        # Monado fork + Meta extension modules (Android)
+├── host/           # Windows host: OpenXR client, desktop mode, UI
+├── bridge/         # shared protocol definitions + transport
+├── mocap/          # input adapters, solver, calibration
+├── tools/          # extension logger (R4), APK inspector, loader shim
+├── compat/         # app compatibility database
+├── docs/           # architecture, spikes, contributor guide
+└── PLAN.md
+```
+
+## 7. Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Frame transfer from guest to host is too slow | Unplayable in VR | R2 first; desktop mode stays useful at lower FPS; consider a custom AOSP image with direct host GPU access |
+| ARM→x86 translation is too slow for heavy games | Low FPS | Target light/medium apps first; evaluate Windows on ARM (R5) |
+| Apps depend on the Meta Platform SDK (accounts, entitlement) | App won't start | Mark unsupported; never bypass |
+| Meta loader can't be redirected | Many apps unusable | Loader shim (R3) |
+| Meta changes APIs and extensions | Ongoing breakage | Compat database, versioned extension modules |
+| Legal challenge | Project shutdown | Clean-room rules in §2, no distribution of Meta content, take legal advice before a public launch |
+| Scope (this is a huge project) | Burnout | Strict phase gates; recruit contributors after Phase 1 shows it works |
+
+## 8. Open questions
+
+1. Primary dev machine: GPU, CPU (x86 or ARM), which PC headset?
+2. Solo or recruiting contributors? (This affects license choice: MIT/Apache-2.0 vs. GPL.)
+3. Which 3–5 apps you legally own should be the first targets?
+4. Is desktop (non-VR) mode a first-class goal or a debug tool?
+
+## 9. Next steps
+
+1. Answer the open questions.
+2. Set up the dev environment: Android Studio + NDK, the Android Emulator, OpenXR SDK, SteamVR.
+3. Build Khronos `hello_xr` for Android arm64 and start spike **R1**.
+4. Write the extension-logger runtime for spike **R4**.
