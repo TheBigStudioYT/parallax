@@ -38,7 +38,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.6.2";
+const wchar_t* kVersion = L"v0.6.3";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -74,6 +74,10 @@ constexpr int kStoreCount = sizeof(kStores) / sizeof(kStores[0]);
 
 constexpr float kVrSpeeds[] = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
 constexpr int kVrSpeedCount = sizeof(kVrSpeeds) / sizeof(kVrSpeeds[0]);
+// Laser tilt for resting hands, in degrees: the Touch profile's laser leaves the
+// controller at an angle, so this lifts it back onto where you're looking.
+constexpr int kVrAimTilts[] = {0, 10, 20, 30, 40, 50, 60};
+constexpr int kVrAimCount = sizeof(kVrAimTilts) / sizeof(kVrAimTilts[0]);
 
 template <class T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
@@ -771,6 +775,11 @@ void Launcher::onCommand(int id, bool rightButton) {
         vr_.setReach(kVrSpeeds[vrReach_]);
         saveSettings();
         break;
+    case IdVrAim:
+        vrAim_ = (vrAim_ + 1) % kVrAimCount;
+        vr_.setAimTilt(kVrAimTilts[vrAim_] * 3.14159265f / 180.0f);
+        saveSettings();
+        break;
     case IdNavSettings:
         page_ = PageSettings;
         scroll_ = 0;
@@ -907,6 +916,9 @@ void Launcher::loadSettings() {
                           kVrSpeedCount - 1);
     vr_.setLookSpeed(kVrSpeeds[vrLook_]);
     vr_.setReach(kVrSpeeds[vrReach_]);
+    vrAim_ = std::clamp(int(GetPrivateProfileIntW(L"VR", L"Aim", 2, library::settingsFile().c_str())), 0,
+                        kVrAimCount - 1);
+    vr_.setAimTilt(kVrAimTilts[vrAim_] * 3.14159265f / 180.0f);
 }
 
 void Launcher::saveSettings() {
@@ -915,6 +927,7 @@ void Launcher::saveSettings() {
     WritePrivateProfileStringW(L"Background", L"Room", room3d_ ? L"1" : L"0", library::settingsFile().c_str());
     WritePrivateProfileStringW(L"VR", L"Look", std::to_wstring(vrLook_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"VR", L"Reach", std::to_wstring(vrReach_).c_str(), library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"VR", L"Aim", std::to_wstring(vrAim_).c_str(), library::settingsFile().c_str());
 }
 
 // ---------------------------------------------------------------------------
@@ -1593,11 +1606,16 @@ void Launcher::drawVr(float x0, float w, float h) {
     text(padNote, rect(c3.left + 26, pad.bottom + 10, c3.right - 24, pad.bottom + 46), fSmallWrap_, kMuted);
     const float bx = pad.right + 24;
     if (c3.right - bx >= 180) {
-        wchar_t look[64], reach[64];
+        wchar_t look[64], reach[64], aim[64];
+        swprintf(aim, 64, L"Laser tilt %d\u00B0", kVrAimTilts[vrAim_]);
         swprintf(look, 64, L"Look speed %.2gx", kVrSpeeds[vrLook_]);
         swprintf(reach, 64, L"Arm reach %.2gx", kVrSpeeds[vrReach_]);
         button(rect(bx, pad.top, c3.right - 24, pad.top + 38), look, IdVrLook, false);
         button(rect(bx, pad.top + 50, c3.right - 24, pad.top + 88), reach, IdVrReach, false);
+        button(rect(bx, pad.top + 100, c3.right - 24, pad.top + 138), aim, IdVrAim, false);
+        text(L"Resting hands point where you look: aim with the look controls, then press E (right "
+             L"trigger) to click. If the lasers land low, raise Laser tilt.",
+             rect(bx, pad.top + 150, c3.right - 24, pad.bottom), fSmallWrap_, kMuted);
     }
     y += padH + 116;
 

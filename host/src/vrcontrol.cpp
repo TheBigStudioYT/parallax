@@ -265,6 +265,7 @@ void VrControl::loop() {
 
         // Hands: a finger in a hand's zone puts that hand on the ground under it.
         const float reach = reach_;
+        bool resting[2] = {true, true};
         for (int h = 0; h < 2; ++h) {
             const Contact* finger = nullptr;
             for (const auto& c : contacts)
@@ -278,11 +279,13 @@ void VrControl::loop() {
                 local[2] = (-0.6f + finger->y * 0.75f) * reach;  // top of the pad = forward
                 speed = 30.0f;
             } else {
-                local[0] = h == 0 ? -0.28f : 0.28f;
-                local[1] = 0.75f;
-                local[2] = -0.35f * reach;
+                // Resting: in front of the chest, pointing where you look (to aim lasers).
+                local[0] = h == 0 ? -0.18f : 0.18f;
+                local[1] = headHeight - 0.3f;
+                local[2] = -0.3f * reach;
                 speed = 12.0f;
             }
+            resting[h] = !finger;
             float target[3];
             toWorld(local[0], local[1], local[2], target);
             target[1] = local[1];
@@ -296,8 +299,22 @@ void VrControl::loop() {
         s.active = 1;
         const float head[3] = {0, headHeight, 0};
         setPose(s.head, head, mul(bodyYaw, pitchQ(pitch)));
-        const Quat handRot = mul(bodyYaw, pitchQ(-0.6f));
-        for (int h = 0; h < 2; ++h) setPose(s.hands[h].pose, hand[h], handRot);
+        // A hand on the ground faces down and forward. A resting hand points at a spot
+        // 3 m ahead along your gaze, so both lasers meet in the middle of the view.
+        const Quat groundRot = mul(bodyYaw, pitchQ(-0.6f));
+        const float cp = std::cos(pitch), sp = std::sin(pitch);
+        const float gaze[3] = {-sy * cp * 3.0f, headHeight + sp * 3.0f, -cy * cp * 3.0f};
+        for (int h = 0; h < 2; ++h) {
+            Quat rot = groundRot;
+            if (resting[h]) {
+                const float d[3] = {gaze[0] - hand[h][0], gaze[1] - hand[h][1], gaze[2] - hand[h][2]};
+                const float flat = std::sqrt(d[0] * d[0] + d[2] * d[2]);
+                const float aimYaw = std::atan2(-d[0], -d[2]);
+                const float aimPitch = std::atan2(d[1], flat);
+                rot = mul(yawQ(aimYaw), pitchQ(aimPitch + aimTilt_));
+            }
+            setPose(s.hands[h].pose, hand[h], rot);
+        }
 
         // Buttons. Left hand: Q trigger, A grip, Z = X, X = Y, Tab = menu.
         // Right hand: E trigger, D grip, C = A, V = B, Enter = menu.

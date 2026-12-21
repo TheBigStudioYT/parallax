@@ -18,6 +18,9 @@ main screen (Alt+Tab to get back to Parallax), and two controllers moved by your
   of the pad = forward); swipe down to push yourself forward; lift to raise it.
 - middle third: right hand, the same way.
 - right third: look around.
+- a hand with no finger on it rests in front of you and points where you look, so
+  its laser can aim at menus: look at a button and press E. Raise **Laser tilt** if
+  the lasers land low.
 - keys: arrows look; left hand Q trigger, A grip, Z/X buttons, Tab menu; right hand
   E trigger, D grip, C/V buttons, Enter menu; Esc opens SteamVR's dashboard.
 
