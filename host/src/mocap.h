@@ -1,0 +1,80 @@
+// Webcam hand tracking ("webcam hands"): reads a webcam with Media Foundation and finds
+// up to two hands with Google's MediaPipe Hands models (palm detector, then 21 hand
+// joints), run by ONNX Runtime. onnxruntime.dll sits next to parallax-host.exe; the two
+// models are embedded in the exe (assets/mocap/).
+//
+// Everything runs on one worker thread. VrControl reads the latest hands to move the
+// virtual controllers; the launcher reads a small preview to show what the camera sees.
+#pragma once
+
+#include <windows.h>
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+class Mocap {
+public:
+    struct Hand {
+        bool seen = false;
+        ULONGLONG time = 0;  // GetTickCount64() of the frame it was found in
+        // 21 joints (MediaPipe order: 0 wrist, 4 thumb tip, 8 index tip, ...). x and y
+        // are 0..1 across the camera image (not mirrored); z is relative depth in the
+        // same units as x.
+        float pts[21][3] = {};
+    };
+
+    ~Mocap() { stop(); }
+
+    static std::vector<std::wstring> cameras();
+
+    bool start(int camera);  // false if ONNX Runtime or the models can't be loaded
+    void stop();
+    bool running() const { return running_; }
+
+    // Index 0 = your left hand, 1 = your right hand.
+    void hands(Hand out[2]);
+    float aspect() const { return aspect_; }  // camera width / height
+    float fps() const { return fps_; }
+    std::wstring status();  // what it's doing, or why it stopped
+
+    // A small copy of the latest camera image (BGRA, top-down, not mirrored).
+    bool preview(std::vector<uint8_t>& bgra, int& w, int& h);
+
+private:
+    struct Frame {
+        int w = 0, h = 0;
+        std::vector<uint8_t> rgb;  // top-down
+    };
+    struct Track {
+        float cx, cy, size, rot;  // the hand's crop in camera pixels
+        float pts[21][3];         // camera pixels
+        float right = 0.5f;       // smoothed "this is a right hand" score
+        float presence = 0;
+    };
+
+    void run(int camera);
+    bool loadModels(std::wstring& error);
+    void unloadModels();
+    void process(const Frame& f);
+    void setStatus(const std::wstring& s);
+
+    std::atomic<bool> running_{false};
+    std::thread thread_;
+
+    std::mutex mutex_;  // guards the fields below
+    Hand hands_[2];
+    std::wstring status_;
+    std::vector<uint8_t> preview_;
+    int previewW_ = 0, previewH_ = 0;
+
+    std::atomic<float> aspect_{4.0f / 3.0f}, fps_{0};
+
+    // Worker-thread only.
+    std::vector<Track> tracks_;
+    int frameNo_ = 0;
+    struct Ort;
+    Ort* ort_ = nullptr;
+};

@@ -12,3 +12,7 @@
 #define IDR_VR_DRIVER_DLL 110
 #define IDR_VR_DRIVER_MANIFEST 111
 #define IDR_VR_DRIVER_SETTINGS 112
+
+// Webcam hand tracking models (MediaPipe Hands, Apache 2.0). See assets/mocap/.
+#define IDR_MOCAP_PALM_MODEL 120
+#define IDR_MOCAP_HAND_MODEL 121

@@ -243,6 +243,8 @@ void VrControl::loop() {
     float aimYaw = 0, aimPitch = 0;  // aim mode's turn of the right hand's laser
     bool wasAiming = false;
     ULONGLONG slamStart = 0, slamUntil = 0;
+    float mocapRef[2] = {0, 0};          // each webcam hand's usual size, for depth
+    float mocapTrigger[2] = {0, 0}, mocapGrip[2] = {0, 0};
 
     while (running_) {
         Sleep(4);
@@ -345,7 +347,62 @@ void VrControl::loop() {
             }
         }
 
+        // Webcam hands.
+        Mocap::Hand cam[2];
+        bool camHand[2] = {false, false};
+        float aspect = 4.0f / 3.0f;
+        if (Mocap* m = mocap_; m && m->running()) {
+            m->hands(cam);
+            aspect = m->aspect();
+            for (int h = 0; h < 2; ++h)
+                camHand[h] = cam[h].seen && cam[h].time + 250 > now && !(h == 1 && (aiming || clicking));
+        }
+        for (int h = 0; h < 2; ++h) {
+            mocapTrigger[h] = mocapGrip[h] = 0;
+            if (!camHand[h]) continue;
+            const auto& pts = cam[h].pts;
+            // Joint k in units of the camera image's height.
+            auto dist = [&](int a, int b) {
+                const float dx = (pts[a][0] - pts[b][0]) * aspect, dy = pts[a][1] - pts[b][1],
+                            dz = (pts[a][2] - pts[b][2]) * aspect;
+                return std::sqrt(dx * dx + dy * dy + dz * dz);
+            };
+            const float palm = std::max(1e-3f, dist(0, 9));
+            // A straight finger's tip is about 2 palm-lengths from the wrist, a curled one under 1.
+            auto curl = [&](int tip) { return std::clamp((1.75f - dist(tip, 0) / palm) / 0.8f, 0.0f, 1.0f); };
+            const float pinch = std::clamp((0.45f - dist(4, 8) / palm) / 0.25f, 0.0f, 1.0f);
+            mocapTrigger[h] = std::max(curl(8), pinch);
+            mocapGrip[h] = (curl(12) + curl(16) + curl(20)) / 3.0f;
+        }
+
         for (int h = 0; h < 2 && !slamming; ++h) {
+            if (camHand[h]) {
+                // Where your hand is in the picture places the virtual hand; how big it
+                // looks (compared with usual) says how far forward you reach.
+                const auto& pts = cam[h].pts;
+                const int palmPts[5] = {0, 5, 9, 13, 17};
+                float u = 0, v = 0;
+                for (int k : palmPts) u += pts[k][0] / 5, v += pts[k][1] / 5;
+                const float dx = (pts[9][0] - pts[0][0]) * aspect, dy = pts[9][1] - pts[0][1];
+                const float size = std::max(1e-3f, std::sqrt(dx * dx + dy * dy));
+                if (mocapRef[h] <= 0) mocapRef[h] = size;
+                mocapRef[h] += (size - mocapRef[h]) * std::min(1.0f, dt / 20.0f);  // adapts over ~20 s
+                const float g = mocapGain_ * reach;
+                const float forward = std::clamp(0.55f * (1.0f - mocapRef[h] / size), -0.3f, 0.45f);
+                const float span = handDrop_ + 0.45f;  // top of the picture to the bottom, in metres
+                // The camera faces you, so your right hand is on the left of its picture.
+                const float gx = (0.5f - u) * aspect * 0.8f * g;
+                const float gy = 0.2f - span / 2 - (v - 0.5f) * span * g;  // relative to the head
+                const float gz = -(0.35f + forward * g);
+                float local[3] = {gx, headHeight + gy * ct - gz * st, gy * st + gz * ct};  // looking up tilts it too
+                float target[3];
+                toWorld(local[0], local[1], local[2], target);
+                target[1] = local[1];
+                const float k = std::min(1.0f, 30.0f * dt);
+                for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * k;
+                resting[h] = false;
+                continue;
+            }
             const Contact* finger = nullptr;
             for (const auto& c : contacts)
                 if (c.second.zone == h) finger = &c.second;
@@ -397,7 +454,12 @@ void VrControl::loop() {
         const float gaze[3] = {-sy * cp * 3.0f, headHeight + sp * 3.0f, -cy * cp * 3.0f};
         for (int h = 0; h < 2; ++h) {
             Quat rot = groundRot;
-            if (resting[h]) {
+            if (camHand[h] && !slamming) {
+                // Point from your eyes through your hand, so pointing aims the laser.
+                const float d[3] = {hand[h][0], hand[h][1] - headHeight, hand[h][2]};
+                const float flat = std::sqrt(d[0] * d[0] + d[2] * d[2]);
+                rot = mul(yawQ(std::atan2(-d[0], -d[2])), pitchQ(std::atan2(d[1], flat) + aimTilt_));
+            } else if (resting[h]) {
                 const float d[3] = {gaze[0] - hand[h][0], gaze[1] - hand[h][1], gaze[2] - hand[h][2]};
                 const float flat = std::sqrt(d[0] * d[0] + d[2] * d[2]);
                 float yawA = std::atan2(-d[0], -d[2]);
@@ -428,6 +490,10 @@ void VrControl::loop() {
         if (keys['V']) R.buttons |= vrlink::kSecondary;
         if (keys[VK_RETURN]) R.buttons |= vrlink::kMenu;
         if (clicking) R.buttons |= vrlink::kTrigger;
+        for (int h = 0; h < 2; ++h) {
+            s.hands[h].trigger = mocapTrigger[h];
+            s.hands[h].grip = mocapGrip[h];
+        }
         s.launcherTick = now;
         write(s);
     }

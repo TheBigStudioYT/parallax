@@ -38,6 +38,20 @@ Needs SteamVR (free on Steam) and, for the touchpad, a Precision Touchpad. Keep
 Parallax open (minimized is fine) with the controls on while playing. Games are
 not modified. Still, try private lobbies first and check each game's rules.
 
+### Webcam hands (beta)
+
+Card 4 on the **Virtual headset** page tracks your real hands with a webcam and moves the
+virtual hands with them (Google's MediaPipe Hands models, run by ONNX Runtime; see
+`host/src/mocap.cpp`). Keep `onnxruntime.dll` next to `parallax-host.exe` (it comes in the
+zip).
+
+- Hold your hands up about an arm's length from the camera. Up and down in the picture is
+  up and down; toward the camera reaches forward (judged by how big your hand looks).
+- Bend your index finger or pinch thumb and index = **trigger**; curl the other fingers
+  (a fist) = **grip**. Your eyes-to-hand line aims the laser.
+- **Hand movement** scales how far the virtual hands move. Space still jumps, and a hand the
+  camera can't see falls back to the touchpad.
+
 ## Running apps (step 1)
 
 Click an app in the Library and Parallax runs it in **Google's official Android

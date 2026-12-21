@@ -38,7 +38,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.6.7";
+const wchar_t* kVersion = L"v0.7.0";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -81,6 +81,10 @@ constexpr int kVrAimCount = sizeof(kVrAimTilts) / sizeof(kVrAimTilts[0]);
 // How far below your head a hand reaches the ground, in metres (roughly how tall you stand).
 constexpr float kVrDrops[] = {0.35f, 0.45f, 0.55f, 0.65f, 0.8f, 1.0f};
 constexpr int kVrDropCount = sizeof(kVrDrops) / sizeof(kVrDrops[0]);
+
+// Webcam hands: how far the virtual hands move for a given real movement.
+constexpr float kMocapGains[] = {0.6f, 0.8f, 1.0f, 1.25f, 1.5f, 2.0f};
+constexpr int kMocapGainCount = sizeof(kMocapGains) / sizeof(kMocapGains[0]);
 
 template <class T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
@@ -310,6 +314,7 @@ void Launcher::releaseDeviceResources() {
 
 void Launcher::shutdown() {
     vr_.stop();
+    mocap_.stop();
     // An adb command may still be running; let it finish on its own while the app exits.
     if (worker_.joinable()) worker_.detach();
     releaseDeviceResources();
@@ -339,7 +344,7 @@ bool Launcher::animating() const {
         std::lock_guard<std::mutex> lock(impMutex_);
         if (imp_.state == ImpDownloading || imp_.state == ImpImporting) return true;
     }
-    if (page_ == PageVr && vr_.running()) return true;  // the live touchpad view
+    if (page_ == PageVr && (vr_.running() || mocap_.running())) return true;  // the live views
     if (page_ == PagePlay) {
         std::lock_guard<std::mutex> lock(impMutex_);
         if (busy_) return true;
@@ -778,6 +783,30 @@ void Launcher::onCommand(int id, bool rightButton) {
         vr_.setReach(kVrSpeeds[vrReach_]);
         saveSettings();
         break;
+    case IdCamToggle:
+        if (mocap_.running()) {
+            mocap_.stop();
+        } else {
+            cameraNames_ = Mocap::cameras();
+            camerasListed_ = true;
+            if (cameraNames_.empty()) showToast(L"No webcam found.");
+            else if (!mocap_.start(mocapCamera_)) showToast(mocap_.status());
+        }
+        break;
+    case IdCamPick:
+        cameraNames_ = Mocap::cameras();
+        camerasListed_ = true;
+        if (!cameraNames_.empty()) {
+            mocapCamera_ = (mocapCamera_ + 1) % int(cameraNames_.size());
+            if (mocap_.running()) mocap_.start(mocapCamera_);
+            saveSettings();
+        }
+        break;
+    case IdCamGain:
+        mocapGain_ = (mocapGain_ + 1) % kMocapGainCount;
+        vr_.setMocapGain(kMocapGains[mocapGain_]);
+        saveSettings();
+        break;
     case IdVrDrop:
         vrDrop_ = (vrDrop_ + 1) % kVrDropCount;
         vr_.setHandDrop(kVrDrops[vrDrop_]);
@@ -930,6 +959,11 @@ void Launcher::loadSettings() {
     vrDrop_ = std::clamp(int(GetPrivateProfileIntW(L"VR", L"Drop", 2, library::settingsFile().c_str())), 0,
                          kVrDropCount - 1);
     vr_.setHandDrop(kVrDrops[vrDrop_]);
+    mocapCamera_ = std::max(0, int(GetPrivateProfileIntW(L"Webcam", L"Camera", 0, library::settingsFile().c_str())));
+    mocapGain_ = std::clamp(int(GetPrivateProfileIntW(L"Webcam", L"Gain", 2, library::settingsFile().c_str())), 0,
+                            kMocapGainCount - 1);
+    vr_.setMocapGain(kMocapGains[mocapGain_]);
+    vr_.setMocap(&mocap_);
 }
 
 void Launcher::saveSettings() {
@@ -940,6 +974,8 @@ void Launcher::saveSettings() {
     WritePrivateProfileStringW(L"VR", L"Reach", std::to_wstring(vrReach_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"VR", L"Aim", std::to_wstring(vrAim_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"VR", L"Drop", std::to_wstring(vrDrop_).c_str(), library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"Webcam", L"Camera", std::to_wstring(mocapCamera_).c_str(), library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"Webcam", L"Gain", std::to_wstring(mocapGain_).c_str(), library::settingsFile().c_str());
 }
 
 // ---------------------------------------------------------------------------
@@ -1636,6 +1672,87 @@ void Launcher::drawVr(float x0, float w, float h) {
              rect(bx, pad.top + 198, c3.right - 24, pad.bottom), fSmallWrap_, kMuted);
     }
     y += padH + 116;
+
+    // 4. Webcam hands.
+    {
+        const float camW = std::min(320.0f, w * 0.45f), camH = camW * 0.75f;
+        D2D1_RECT_F c4 = rect(x0, top + y, x0 + w, top + y + camH + 112);
+        fill(c4, kPanel, 14);
+        text(L"4.  Webcam hands (beta)", rect(c4.left + 26, c4.top + 14, c4.right - 24, c4.top + 44), fHeading_, kInk);
+        D2D1_RECT_F view = rect(c4.left + 26, c4.top + 54, c4.left + 26 + camW, c4.top + 54 + camH);
+        fill(view, kBg, 12);
+        std::vector<uint8_t> px;
+        int pw = 0, ph = 0;
+        Mocap::Hand seen[2];
+        mocap_.hands(seen);
+        if (mocap_.running() && mocap_.preview(px, pw, ph)) {
+            // Shown like a mirror, so moving your right hand moves the picture's right side.
+            for (int r = 0; r < ph; ++r) {
+                uint32_t* row = reinterpret_cast<uint32_t*>(px.data()) + size_t(r) * pw;
+                std::reverse(row, row + pw);
+            }
+            ID2D1Bitmap* bmp = nullptr;
+            const D2D1_BITMAP_PROPERTIES props =
+                D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+            if (SUCCEEDED(target_->CreateBitmap(D2D1::SizeU(pw, ph), px.data(), pw * 4, props, &bmp))) {
+                // Fit the picture in the box, keeping its shape.
+                const float sc = std::min(camW / pw, camH / ph);
+                const float dw = pw * sc, dh = ph * sc;
+                D2D1_RECT_F img = rect(view.left + (camW - dw) / 2, view.top + (camH - dh) / 2,
+                                       view.left + (camW + dw) / 2, view.top + (camH + dh) / 2);
+                target_->DrawBitmap(bmp, img);
+                bmp->Release();
+                static const int bones[21][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {0, 5}, {5, 6}, {6, 7}, {7, 8},
+                                                 {5, 9}, {9, 10}, {10, 11}, {11, 12}, {9, 13}, {13, 14}, {14, 15},
+                                                 {15, 16}, {13, 17}, {0, 17}, {17, 18}, {18, 19}, {19, 20}};
+                for (int hnd = 0; hnd < 2; ++hnd) {
+                    if (!seen[hnd].seen) continue;
+                    brush_->SetColor(D2D1::ColorF(hnd == 0 ? kTeal : kCoral));
+                    auto at = [&](int k) {
+                        return D2D1::Point2F(img.left + (1.0f - seen[hnd].pts[k][0]) * dw, img.top + seen[hnd].pts[k][1] * dh);
+                    };
+                    for (const auto& b : bones) target_->DrawLine(at(b[0]), at(b[1]), brush_, 2.5f);
+                    for (int k = 0; k < 21; ++k) target_->FillEllipse(D2D1::Ellipse(at(k), 3.5f, 3.5f), brush_);
+                }
+            }
+        } else {
+            text(L"Camera off", view, fBodyCenter_, kMuted);
+        }
+        std::wstring camNote;
+        if (mocap_.running()) {
+            wchar_t fps[32];
+            swprintf(fps, 32, L"  (%.0f fps)", double(mocap_.fps()));
+            camNote = mocap_.status() + fps;
+        } else {
+            camNote = mocap_.status().empty() || mocap_.status().rfind(L"Tracking", 0) == 0 ||
+                              mocap_.status().rfind(L"Looking", 0) == 0
+                          ? L"Turn on to move the virtual hands with your real hands. Teal = left, coral = right."
+                          : mocap_.status();
+        }
+        text(camNote, rect(c4.left + 26, view.bottom + 10, c4.right - 24, view.bottom + 46), fSmallWrap_, kMuted);
+        const float cx = view.right + 24;
+        if (c4.right - cx >= 180) {
+            button(rect(cx, view.top, c4.right - 24, view.top + 38), mocap_.running() ? L"Turn off camera" : L"Turn on camera",
+                   IdCamToggle, !mocap_.running());
+            if (!camerasListed_) {
+                cameraNames_ = Mocap::cameras();
+                camerasListed_ = true;
+            }
+            std::wstring camName = cameraNames_.empty() ? L"No camera"
+                                                        : cameraNames_[std::min<size_t>(mocapCamera_, cameraNames_.size() - 1)];
+            if (camName.size() > 22) camName = camName.substr(0, 21) + L"\u2026";
+            button(rect(cx, view.top + 50, c4.right - 24, view.top + 88), camName, IdCamPick, false);
+            wchar_t gain[64];
+            swprintf(gain, 64, L"Hand movement %.2gx", kMocapGains[mocapGain_]);
+            button(rect(cx, view.top + 100, c4.right - 24, view.top + 138), gain, IdCamGain, false);
+            text(L"Hold your hands up in front of the camera, about an arm's length away. Move them like real "
+                 L"VR hands: down to the bottom of the picture touches the ground, toward the camera reaches "
+                 L"forward. Pinch or bend your index finger = trigger, make a fist = grip. Space still jumps. "
+                 L"Turn on the controls (card 2) too.",
+                 rect(cx, view.top + 150, c4.right - 24, view.bottom + 46), fSmallWrap_, kMuted);
+        }
+        y += camH + 124;
+    }
 
     // Keys, and a fair-play note.
     D2D1_RECT_F keys = rect(x0, top + y, x0 + w, top + y + 92);

@@ -23,6 +23,7 @@
 #include <thread>
 #include <vector>
 
+#include "mocap.h"
 #include "vrlink.h"
 
 class VrControl {
@@ -52,6 +53,12 @@ public:
     // How far below your head a hand goes when you touch its zone (metres). Games like
     // Gorilla Tag hold your body up on your hands, so this is roughly how high you stand.
     void setHandDrop(float m) { handDrop_ = m; }
+
+    // Webcam hands: while the tracker runs and sees a hand, that hand follows your real
+    // hand (bend your index finger or pinch = trigger, curl the other fingers = grip).
+    // Otherwise the touchpad and keys work as before. Gain scales the movement.
+    void setMocap(Mocap* m) { mocap_ = m; }
+    void setMocapGain(float g) { mocapGain_ = g; }
 
 private:
     struct Contact {
@@ -87,5 +94,7 @@ private:
     HANDLE mapping_ = nullptr;
     vrlink::State* shared_ = nullptr;
 
+    std::atomic<Mocap*> mocap_{nullptr};
+    std::atomic<float> mocapGain_{1.0f};
     std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f}, aimTilt_{0.0f}, handDrop_{0.55f};
 };

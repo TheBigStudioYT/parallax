@@ -17,6 +17,7 @@
 #include "android.h"
 #include "apkinfo.h"
 #include "library.h"
+#include "mocap.h"
 #include "quest.h"
 #include "scene.h"
 #include "vrcontrol.h"
@@ -56,6 +57,7 @@ private:
         IdImportTile, IdImportAction, IdImportRefresh, IdImportHelp,
         IdPlayAction, IdPlayStop, IdPlayBack,
         IdNavVr, IdVrDriver, IdVrToggle, IdVrLook, IdVrReach, IdVrAim, IdVrDrop,
+        IdCamToggle, IdCamPick, IdCamGain,
         IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
         IdApp = 1000,  // IdApp + index into apps_
@@ -199,7 +201,12 @@ private:
 
     int passthroughColor_ = 0;  // index into kPassthroughColors
 
+    Mocap mocap_;  // before vr_: vr_'s thread reads it, so vr_ must stop first
     VrControl vr_;
+    std::vector<std::wstring> cameraNames_;
+    bool camerasListed_ = false;
+    int mocapCamera_ = 0;
+    int mocapGain_ = 2;  // index into kMocapGains
     bool vrHaveSteamVr_ = false, vrInstalled_ = false, vrOutdated_ = false, vrSteamRunning_ = false;
     int vrLook_ = 2, vrReach_ = 2;  // indexes into kVrSpeeds
     int vrAim_ = 2;                  // index into kVrAimTilts

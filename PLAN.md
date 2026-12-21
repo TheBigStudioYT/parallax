@@ -197,12 +197,21 @@ every frame was refused (VRCompositorError 102, TextureIsOnWrongDevice) and the 
 sat on its loading screen. The driver now sets Prop_GraphicsAdapterLuid_Uint64 to the
 hardware adapter with the most dedicated video memory, so SteamVR and games both use it.
 
-### Later: webcam hand tracking for the virtual headset
+### Webcam hand tracking for the virtual headset (v0.7.0, beta)
 
-Track both hands with a regular webcam so they move the controllers directly, with
-gestures for buttons (pinch = trigger, fist = grip, ...). The touchpad stays as the
-fallback. Webcams are weak at depth and add delay, so it stays only if fast Gorilla
-Tag-style strokes feel right in testing.
+Both hands are tracked with a regular webcam and move the controllers directly
+(host/src/mocap.cpp). Pipeline, as MediaPipe Hands: Media Foundation reads the camera
+(RGB32, NV12 or YUY2, near 640x480) -> palm detector (192x192, 2016 SSD anchors) when fewer
+than two hands are tracked -> 21-joint landmark model (224x224) on a rotated crop per hand,
+whose joints give next frame's crop. Models are MediaPipe's lite tflite files converted to
+ONNX (assets/mocap/), run with ONNX Runtime 1.20.1 loaded from onnxruntime.dll by full path
+(Windows 11 has its own, older copy). About 11 ms per frame for two hands on a desktop CPU.
+
+Mapping (host/src/vrcontrol.cpp): picture position -> left/right and up/down; apparent hand
+size against its ~20 s average -> forward reach; eye-to-hand line -> controller aim. Gestures
+from joint distances in palm lengths: index curl or thumb-index pinch -> trigger, middle/
+ring/little curl -> grip. Hands the camera loses fall back to the touchpad. Keep it only if
+fast Gorilla Tag-style strokes feel right in testing; webcams are weak at depth and add delay.
 
 ### Phase 5: Usability (ongoing)
 
