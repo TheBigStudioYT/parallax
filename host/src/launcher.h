@@ -19,6 +19,7 @@
 #include "library.h"
 #include "quest.h"
 #include "scene.h"
+#include "vrcontrol.h"
 
 class Launcher {
 public:
@@ -36,6 +37,7 @@ public:
     void dropFiles(HDROP drop);
     void refreshLibrary();
     void tick();  // called once a second
+    void rawInput(LPARAM lParam) { vr_.onRawInput(lParam); }  // WM_INPUT
 
     bool hoveringSomething() const { return hover_ != 0; }
     // True while the camera is still easing toward the mouse: keep drawing frames.
@@ -46,13 +48,14 @@ public:
     void invalidateFromWorker();
 
 private:
-    enum Page { PageLibrary, PageStore, PageSettings, PageImport, PagePlay };
+    enum Page { PageLibrary, PageStore, PageSettings, PageImport, PagePlay, PageVr };
     enum Id {
         IdNone = 0,
         IdNavLibrary, IdNavStore, IdNavSettings, IdOpenFolder, IdAddApk,
         IdSetPassthrough, IdSetRoom, IdSetControls, IdSetFolder, IdSetAbout,
         IdImportTile, IdImportAction, IdImportRefresh, IdImportHelp,
         IdPlayAction, IdPlayStop, IdPlayBack,
+        IdNavVr, IdVrDriver, IdVrToggle, IdVrLook, IdVrReach,
         IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
         IdApp = 1000,  // IdApp + index into apps_
@@ -69,6 +72,8 @@ private:
     void drawStore(float x0, float w, float h);
     void drawSettings(float x0, float w, float h);
     void drawToast(float w, float h);
+    void drawVr(float x0, float w, float h);
+    void refreshVrStatus();
     void drawImport(float x0, float w, float h);
     void drawSteps(float x0, float y, float w, const wchar_t* const* steps, int count);
 
@@ -193,6 +198,10 @@ private:
     ULONGLONG toastUntil_ = 0;
 
     int passthroughColor_ = 0;  // index into kPassthroughColors
+
+    VrControl vr_;
+    bool vrHaveSteamVr_ = false, vrInstalled_ = false, vrSteamRunning_ = false;
+    int vrLook_ = 2, vrReach_ = 2;  // indexes into kVrSpeeds
 
     mutable std::mutex impMutex_;
     ImportStatus imp_;

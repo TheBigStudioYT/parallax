@@ -1,0 +1,77 @@
+// Turns touchpad and keyboard input into a virtual headset and two controllers, and
+// sends them to Parallax's SteamVR driver through shared memory (vrlink.h).
+//
+// Touchpad zones (from the design sketch):
+//   left third   = left hand.  Touching puts the hand on the ground under your finger:
+//                  up the pad = reach forward, down the pad = pull back. Lifting the
+//                  finger raises the hand. Swiping down pushes you forward.
+//   middle third = right hand, the same way.
+//   right third  = look around (slide to turn and look up or down).
+//
+// Input arrives as raw input with RIDEV_INPUTSINK, so it works while the game's window
+// has the focus.
+#pragma once
+
+#include <windows.h>
+#include <atomic>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "vrlink.h"
+
+class VrControl {
+public:
+    ~VrControl() { stop(); }
+
+    bool start(HWND hwnd);  // registers for raw input and starts sending poses
+    void stop();
+    bool running() const { return running_; }
+
+    void onRawInput(LPARAM lParam);  // WM_INPUT
+
+    bool hasTouchpad() const { return touchpadSeen_; }
+    bool driverConnected() const;  // SteamVR's driver read the poses recently
+
+    // For the launcher's live view.
+    struct Finger { float x, y; int zone; };  // 0..1 across the pad; zone 0/1/2
+    std::vector<Finger> fingers();
+
+    // Tuning, 0.25..3 (1 = default).
+    void setLookSpeed(float s) { lookSpeed_ = s; }
+    void setReach(float s) { reach_ = s; }
+
+private:
+    struct Contact {
+        float x = 0, y = 0;  // 0..1
+        int zone = 0;
+        ULONGLONG lastSeen = 0;
+    };
+    struct Device {
+        std::vector<unsigned char> preparsed;
+        struct Link { USHORT collection; LONG minX, maxX, minY, maxY; };
+        std::vector<Link> links;
+        bool ok = false;
+    };
+
+    void loop();
+    void readTouchpad(HANDLE device, const BYTE* report, DWORD size);
+    Device& deviceInfo(HANDLE device);
+    void write(const vrlink::State& s);
+
+    HWND hwnd_ = nullptr;
+    std::atomic<bool> running_{false};
+    std::thread thread_;
+
+    std::mutex mutex_;                  // guards contacts_ and keys_
+    std::map<ULONG, Contact> contacts_;
+    bool keys_[256] = {};
+    std::map<HANDLE, Device> devices_;  // UI thread only
+    std::atomic<bool> touchpadSeen_{false};
+
+    HANDLE mapping_ = nullptr;
+    vrlink::State* shared_ = nullptr;
+
+    std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f};
+};

@@ -175,6 +175,17 @@ reader (`zipread.cpp`, `apkinfo.cpp`) tells VR apps, OpenXR vs VrApi and Platfor
 use apart. Next: our OpenXR runtime inside the image (step 3), then drawing Android
 inside the Parallax window instead of the emulator's.
 
+### Virtual headset for SteamVR (v0.6.0)
+
+`vrdriver/` is an OpenVR driver DLL (headers vendored in `third_party/openvr`, BSD-3)
+with a desktop-window HMD (both eyes drawn full-window, IPD 0) and two controllers
+using SteamVR's bundled Touch input profile so games' existing bindings apply. Poses
+come from the launcher through shared memory (`vrlink.h`); the launcher reads the
+Precision Touchpad as raw HID with RIDEV_INPUTSINK and maps the three zones from the
+sketch. Built with MinGW: SteamVR calls two struct-returning methods (GetPose,
+ComputeDistortion) with MSVC's this/return-buffer order, so those vtable slots are
+patched with MSVC-order adapters. Installed with SteamVR's `vrpathreg adddriver`.
+
 ### Phase 5: Usability (ongoing)
 
 - Launcher: add APK → check compatibility → one-click launch.

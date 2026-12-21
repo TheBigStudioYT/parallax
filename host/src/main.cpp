@@ -101,6 +101,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_launcher.tick();
         return 0;
 
+    case WM_INPUT:
+        g_launcher.rawInput(lParam);
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+
     case Launcher::kWorkerMessage:  // the Quest import worker has news
         g_launcher.invalidateFromWorker();
         return 0;

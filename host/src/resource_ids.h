@@ -7,3 +7,8 @@
 #define IDR_SEA_TEXTURE 104
 #define IDR_SKY_TEXTURE 105
 #define IDR_VOLUME_TEXTURE 106
+
+// Parallax's SteamVR driver (vrdriver/), installed by vrsetup.cpp. See vrdriver.rc.in.
+#define IDR_VR_DRIVER_DLL 110
+#define IDR_VR_DRIVER_MANIFEST 111
+#define IDR_VR_DRIVER_SETTINGS 112

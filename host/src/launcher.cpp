@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstdio>
 
+#include "vrsetup.h"
+
 namespace {
 
 // Palette
@@ -36,7 +38,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.5.1";
+const wchar_t* kVersion = L"v0.6.0";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -69,6 +71,9 @@ const StoreLink kStores[] = {
      L"https://sidequestvr.com/", 0x2EC4B6},
 };
 constexpr int kStoreCount = sizeof(kStores) / sizeof(kStores[0]);
+
+constexpr float kVrSpeeds[] = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
+constexpr int kVrSpeedCount = sizeof(kVrSpeeds) / sizeof(kVrSpeeds[0]);
 
 template <class T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
@@ -297,6 +302,7 @@ void Launcher::releaseDeviceResources() {
 }
 
 void Launcher::shutdown() {
+    vr_.stop();
     // An adb command may still be running; let it finish on its own while the app exits.
     if (worker_.joinable()) worker_.detach();
     releaseDeviceResources();
@@ -326,6 +332,7 @@ bool Launcher::animating() const {
         std::lock_guard<std::mutex> lock(impMutex_);
         if (imp_.state == ImpDownloading || imp_.state == ImpImporting) return true;
     }
+    if (page_ == PageVr && vr_.running()) return true;  // the live touchpad view
     if (page_ == PagePlay) {
         std::lock_guard<std::mutex> lock(impMutex_);
         if (busy_) return true;
@@ -417,6 +424,7 @@ void Launcher::paint() {
     else if (page_ == PageStore) drawStore(x0, contentW, h);
     else if (page_ == PageImport) drawImport(x0, contentW, h);
     else if (page_ == PagePlay) drawPlay(x0, contentW, h);
+    else if (page_ == PageVr) drawVr(x0, contentW, h);
     else drawSettings(x0, contentW, h);
     target_->PopAxisAlignedClip();
 
@@ -444,6 +452,7 @@ void Launcher::drawSidebar(float h) {
     const Nav items[] = {
         {L"Library", PageLibrary, IdNavLibrary},
         {L"Store", PageStore, IdNavStore},
+        {L"Virtual headset", PageVr, IdNavVr},
         {L"Settings", PageSettings, IdNavSettings},
     };
     float y = 96;
@@ -722,6 +731,43 @@ void Launcher::onCommand(int id, bool rightButton) {
         page_ = PageStore;
         scroll_ = 0;
         break;
+    case IdNavVr:
+        page_ = PageVr;
+        scroll_ = 0;
+        refreshVrStatus();
+        break;
+    case IdVrDriver: {
+        std::wstring error;
+        if (!vrHaveSteamVr_) {
+            ShellExecuteW(hwnd_, L"open", L"steam://install/250820", nullptr, nullptr, SW_SHOWNORMAL);
+            showToast(L"Opening SteamVR in Steam...");
+        } else if (!vrInstalled_) {
+            if (vrsetup::install(error))
+                showToast(vrsetup::steamVrRunning() ? L"Driver installed. Restart SteamVR to use it."
+                                                    : L"Driver installed.");
+            else MessageBoxW(hwnd_, error.c_str(), L"Parallax", MB_OK | MB_ICONWARNING);
+        } else if (MessageBoxW(hwnd_, L"Remove the virtual headset driver from SteamVR?", L"Parallax",
+                               MB_YESNO | MB_ICONQUESTION) == IDYES) {
+            if (vrsetup::uninstall(error)) showToast(L"Driver removed.");
+            else MessageBoxW(hwnd_, error.c_str(), L"Parallax", MB_OK | MB_ICONWARNING);
+        }
+        refreshVrStatus();
+        break;
+    }
+    case IdVrToggle:
+        if (vr_.running()) vr_.stop();
+        else if (!vr_.start(hwnd_)) showToast(L"Couldn't start the controls.");
+        break;
+    case IdVrLook:
+        vrLook_ = (vrLook_ + 1) % kVrSpeedCount;
+        vr_.setLookSpeed(kVrSpeeds[vrLook_]);
+        saveSettings();
+        break;
+    case IdVrReach:
+        vrReach_ = (vrReach_ + 1) % kVrSpeedCount;
+        vr_.setReach(kVrSpeeds[vrReach_]);
+        saveSettings();
+        break;
     case IdNavSettings:
         page_ = PageSettings;
         scroll_ = 0;
@@ -836,6 +882,7 @@ void Launcher::showToast(const std::wstring& message) {
 
 void Launcher::tick() {
     if (!toast_.empty() && GetTickCount64() >= toastUntil_) toast_.clear();
+    if (page_ == PageVr) refreshVrStatus();
     // While waiting for a headset, look again every few seconds so plugging it in just works.
     if (page_ == PageImport && GetTickCount64() - lastDevicePoll_ >= 3000) {
         ImportStatus st = importSnapshot();
@@ -851,12 +898,20 @@ void Launcher::loadSettings() {
     int v = GetPrivateProfileIntW(L"Passthrough", L"Color", 0, library::settingsFile().c_str());
     passthroughColor_ = (v >= 0 && v < kPassthroughCount) ? v : 0;
     room3d_ = GetPrivateProfileIntW(L"Background", L"Room", 1, library::settingsFile().c_str()) != 0;
+    vrLook_ = std::clamp(int(GetPrivateProfileIntW(L"VR", L"Look", 2, library::settingsFile().c_str())), 0,
+                         kVrSpeedCount - 1);
+    vrReach_ = std::clamp(int(GetPrivateProfileIntW(L"VR", L"Reach", 2, library::settingsFile().c_str())), 0,
+                          kVrSpeedCount - 1);
+    vr_.setLookSpeed(kVrSpeeds[vrLook_]);
+    vr_.setReach(kVrSpeeds[vrReach_]);
 }
 
 void Launcher::saveSettings() {
     WritePrivateProfileStringW(L"Passthrough", L"Color", std::to_wstring(passthroughColor_).c_str(),
                                library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Background", L"Room", room3d_ ? L"1" : L"0", library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"VR", L"Look", std::to_wstring(vrLook_).c_str(), library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"VR", L"Reach", std::to_wstring(vrReach_).c_str(), library::settingsFile().c_str());
 }
 
 // ---------------------------------------------------------------------------
@@ -1431,5 +1486,123 @@ void Launcher::drawPlay(float x0, float w, float h) {
         text(note, rect(r.left + 18, r.top + 8, r.right - 18, r.bottom - 8), fSmallWrap_, kMuted);
         y += 72;
     }
+    maxScroll_ = std::max(0.0f, y + kPad - h);
+}
+
+// ---------------------------------------------------------------------------
+// Virtual headset: Parallax's SteamVR driver plus touchpad controls, for playing PC VR
+// games without a headset.
+
+void Launcher::refreshVrStatus() {
+    vrHaveSteamVr_ = !vrsetup::steamVrFolder().empty();
+    vrInstalled_ = vrsetup::isInstalled();
+    vrSteamRunning_ = vrsetup::steamVrRunning();
+}
+
+void Launcher::drawVr(float x0, float w, float h) {
+    const float top = -scroll_;
+    text(L"Virtual headset", rect(x0, top + 28, x0 + w - 140, top + 76), fTitle_, kInk);
+    text(clockText(), rect(x0 + w - 140, top + 28, x0 + w, top + 76), fBodyRight_, kMuted);
+    text(L"Play PC VR games from Steam without a headset. Your touchpad becomes your hands.",
+         rect(x0, top + 76, x0 + w, top + 108), fBody_, kMuted);
+
+    auto button = [&](const D2D1_RECT_F& b, const std::wstring& label, int id, bool primary) {
+        const bool hot = hover_ == id;
+        fill(b, hot ? (primary ? kTeal : kPanelHover) : kBg, 18);
+        text(label, b, fBodyCenter_, hot && primary ? kBg : kInk);
+        addHit(b, id);
+    };
+    auto card = [&](float y, float height, const std::wstring& heading, const std::wstring& body, UINT32 accent) {
+        D2D1_RECT_F r = rect(x0, top + y, x0 + w, top + y + height);
+        fill(r, kPanel, 14);
+        fill(rect(r.left, r.top + 16, r.left + 5, r.bottom - 16), accent, 2);
+        text(heading, rect(r.left + 26, r.top + 14, r.right - 220, r.top + 44), fHeading_, kInk);
+        text(body, rect(r.left + 26, r.top + 46, r.right - 220, r.bottom - 10), fSmallWrap_, kMuted);
+        return r;
+    };
+
+    // 1. The driver.
+    float y = kGridTop - 16;
+    std::wstring driverText, driverButton;
+    UINT32 driverAccent = kCoral;
+    if (!vrHaveSteamVr_) {
+        driverText = L"Needs SteamVR (free on Steam). Install it, start it once, then come back.";
+        driverButton = L"Get SteamVR";
+    } else if (!vrInstalled_) {
+        driverText = L"SteamVR found. Install Parallax's driver so SteamVR sees a headset and two controllers.";
+        driverButton = L"Install driver";
+    } else {
+        driverText = vrSteamRunning_
+                         ? L"Installed. If SteamVR was already open when you installed, restart it once."
+                         : L"Installed. Start SteamVR: its \"Headset\" window is your view in the game.";
+        driverButton = L"Remove";
+        driverAccent = kTeal;
+    }
+    D2D1_RECT_F c1 = card(y, 96, L"1.  SteamVR driver", driverText, driverAccent);
+    button(rect(c1.right - 196, c1.top + 28, c1.right - 24, c1.top + 66), driverButton, IdVrDriver, !vrInstalled_);
+    y += 108;
+
+    // 2. Controls.
+    std::wstring controlText;
+    UINT32 controlAccent = kCoral;
+    if (!vr_.running()) {
+        controlText = L"Off. Turn on before playing; keep Parallax open (minimized is fine).";
+    } else if (vr_.driverConnected()) {
+        controlText = L"On, and SteamVR is connected. Your touchpad and keys now move the headset and hands.";
+        controlAccent = kTeal;
+    } else {
+        controlText = L"On. Waiting for SteamVR to start...";
+        controlAccent = 0xF4B942;
+    }
+    D2D1_RECT_F c2 = card(y, 96, L"2.  Controls", controlText, controlAccent);
+    button(rect(c2.right - 196, c2.top + 28, c2.right - 24, c2.top + 66), vr_.running() ? L"Turn off" : L"Turn on",
+           IdVrToggle, !vr_.running());
+    y += 108;
+
+    // 3. The touchpad, live.
+    const float padW = std::min(w, 640.0f), padH = padW * 0.42f;
+    D2D1_RECT_F c3 = rect(x0, top + y, x0 + w, top + y + padH + 104);
+    fill(c3, kPanel, 14);
+    text(L"3.  Your touchpad", rect(c3.left + 26, c3.top + 14, c3.right - 24, c3.top + 44), fHeading_, kInk);
+    D2D1_RECT_F pad = rect(c3.left + 26, c3.top + 54, c3.left + 26 + padW - 52, c3.top + 54 + padH);
+    fill(pad, kBg, 12);
+    const float third = (pad.right - pad.left) / 3;
+    const wchar_t* zoneNames[3] = {L"Left hand", L"Right hand", L"Look"};
+    const UINT32 zoneColors[3] = {kTeal, kCoral, 0x7A6FF0};
+    for (int z = 0; z < 3; ++z) {
+        D2D1_RECT_F zr = rect(pad.left + third * z, pad.top, pad.left + third * (z + 1), pad.bottom);
+        if (z > 0) fill(rect(zr.left - 0.5f, zr.top + 10, zr.left + 0.5f, zr.bottom - 10), kPanelHover);
+        text(zoneNames[z], rect(zr.left, zr.bottom - 30, zr.right, zr.bottom - 6), fBodyCenter_, zoneColors[z]);
+    }
+    for (const auto& f : vr_.fingers()) {
+        const float fx = pad.left + f.x * (pad.right - pad.left), fy = pad.top + f.y * (pad.bottom - pad.top);
+        brush_->SetColor(D2D1::ColorF(zoneColors[std::clamp(f.zone, 0, 2)]));
+        target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(fx, fy), 13, 13), brush_);
+    }
+    std::wstring padNote;
+    if (!vr_.running()) padNote = L"Turn the controls on, then touch the touchpad to see your fingers here.";
+    else if (!vr_.hasTouchpad()) padNote = L"Touch the touchpad. If nothing shows, this PC has no Precision Touchpad; the keys still work.";
+    else padNote = L"Hands: touch to put the hand on the ground, swipe down to push yourself forward, lift to raise it.";
+    text(padNote, rect(c3.left + 26, pad.bottom + 10, c3.right - 24, pad.bottom + 46), fSmallWrap_, kMuted);
+    const float bx = pad.right + 24;
+    if (c3.right - bx >= 180) {
+        wchar_t look[64], reach[64];
+        swprintf(look, 64, L"Look speed %.2gx", kVrSpeeds[vrLook_]);
+        swprintf(reach, 64, L"Arm reach %.2gx", kVrSpeeds[vrReach_]);
+        button(rect(bx, pad.top, c3.right - 24, pad.top + 38), look, IdVrLook, false);
+        button(rect(bx, pad.top + 50, c3.right - 24, pad.top + 88), reach, IdVrReach, false);
+    }
+    y += padH + 116;
+
+    // Keys, and a fair-play note.
+    D2D1_RECT_F keys = rect(x0, top + y, x0 + w, top + y + 92);
+    fill(keys, kPanel, 12);
+    text(L"Keys:  Look = arrow keys.  Left hand: Q trigger, A grip, Z and X buttons, Tab menu.  "
+         L"Right hand: E trigger, D grip, C and V buttons, Enter menu.",
+         rect(keys.left + 20, keys.top + 10, keys.right - 20, keys.top + 50), fSmallWrap_, kInk);
+    text(L"Try a private lobby first, and check each game's rules: some online games may treat unusual "
+         L"controllers as cheating.",
+         rect(keys.left + 20, keys.top + 50, keys.right - 20, keys.bottom - 8), fSmallWrap_, kMuted);
+    y += 104;
     maxScroll_ = std::max(0.0f, y + kPad - h);
 }

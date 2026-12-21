@@ -8,6 +8,23 @@ Run standalone Quest apps on a Windows PC (working name). See [PLAN.md](PLAN.md)
 
 Your APKs are kept in `%USERPROFILE%\Parallax\Apps` and settings in `%USERPROFILE%\Parallax\settings.ini`.
 
+## Virtual headset (PC VR games without a headset)
+
+The **Virtual headset** page installs Parallax's SteamVR driver (built from
+`vrdriver/`, embedded in the exe). SteamVR then sees a headset, shown as a normal
+window on your desktop, and two controllers moved by your **touchpad**:
+
+- left third: left hand. Touch puts the hand on the ground under your finger (top
+  of the pad = forward); swipe down to push yourself forward; lift to raise it.
+- middle third: right hand, the same way.
+- right third: look around.
+- keys: arrows look; left hand Q trigger, A grip, Z/X buttons, Tab menu; right hand
+  E trigger, D grip, C/V buttons, Enter menu.
+
+Needs SteamVR (free on Steam) and, for the touchpad, a Precision Touchpad. Keep
+Parallax open (minimized is fine) with the controls on while playing. Games are
+not modified. Still, try private lobbies first and check each game's rules.
+
 ## Running apps (step 1)
 
 Click an app in the Library and Parallax runs it in **Google's official Android
