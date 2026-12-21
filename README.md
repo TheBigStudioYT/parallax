@@ -2,7 +2,11 @@
 
 Run standalone Quest apps on a Windows PC (working name). See [PLAN.md](PLAN.md).
 
-**Download:** get `parallax-host.exe` from the [latest release](https://github.com/TheBigStudioYT/parallax/releases/latest). Right now it only opens an empty window.
+**Download:** get `parallax-host.exe` from the [latest release](https://github.com/TheBigStudioYT/parallax/releases/latest). Right now it opens the launcher: an app library for your APKs and a settings page. Running apps isn't built yet.
+
+![Parallax launcher](docs/images/launcher-library.png)
+
+Your APKs are kept in `%USERPROFILE%\Parallax\Apps` and settings in `%USERPROFILE%\Parallax\settings.ini`.
 
 ## Build on Windows
 

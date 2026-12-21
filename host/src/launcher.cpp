@@ -1,0 +1,521 @@
+#include "launcher.h"
+
+#include <commdlg.h>
+#include <shellapi.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace {
+
+// Palette
+constexpr UINT32 kBg         = 0x0E1116;
+constexpr UINT32 kSidebar    = 0x141922;
+constexpr UINT32 kPanel      = 0x1B2230;
+constexpr UINT32 kPanelHover = 0x252F42;
+constexpr UINT32 kInk        = 0xF2F4F8;
+constexpr UINT32 kMuted      = 0x8C96A8;
+constexpr UINT32 kTeal       = 0x2EC4B6;
+constexpr UINT32 kCoral      = 0xFF6B57;
+
+constexpr UINT32 kTileColors[] = {0x2EC4B6, 0xFF6B57, 0x7A6FF0, 0xF4B942, 0x3A86FF, 0xE25C9A};
+
+struct PassthroughColor { const wchar_t* name; UINT32 rgb; };
+constexpr PassthroughColor kPassthroughColors[] = {
+    {L"Black", 0x000000},
+    {L"Dark gray", 0x2B2B2B},
+    {L"Midnight blue", 0x101A3A},
+};
+constexpr int kPassthroughCount = sizeof(kPassthroughColors) / sizeof(kPassthroughColors[0]);
+
+// Layout (DIPs)
+constexpr float kSidebarW = 232;
+constexpr float kPad = 40;
+constexpr float kTileW = 200;
+constexpr float kTileH = 170;
+constexpr float kGap = 20;
+constexpr float kGridTop = 140;
+
+const wchar_t* kVersion = L"v0.1.0";
+const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
+
+template <class T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
+
+D2D1_RECT_F rect(float l, float t, float r, float b) { return D2D1::RectF(l, t, r, b); }
+
+bool inside(const D2D1_RECT_F& r, float x, float y) {
+    return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+}
+
+UINT32 colorFor(const std::wstring& s) {
+    unsigned h = 2166136261u;
+    for (wchar_t c : s) h = (h ^ static_cast<unsigned>(c)) * 16777619u;
+    return kTileColors[h % (sizeof(kTileColors) / sizeof(kTileColors[0]))];
+}
+
+std::wstring formatSize(unsigned long long bytes) {
+    wchar_t buf[64];
+    if (bytes >= 1024ull * 1024 * 1024)
+        std::swprintf(buf, 64, L"%.1f GB", bytes / (1024.0 * 1024 * 1024));
+    else
+        std::swprintf(buf, 64, L"%.1f MB", bytes / (1024.0 * 1024));
+    return buf;
+}
+
+std::wstring clockText() {
+    wchar_t buf[64] = {};
+    GetTimeFormatW(LOCALE_USER_DEFAULT, TIME_NOSECONDS, nullptr, nullptr, buf, 64);
+    return buf;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Setup
+
+bool Launcher::init(HWND hwnd) {
+    hwnd_ = hwnd;
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d_))) return false;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(&dwrite_)))) return false;
+    pickFontFamily();
+
+    fLogo_       = makeFormat(22, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+    fTitle_      = makeFormat(32, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+    fBody_       = makeFormat(15, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
+    fBodyStrong_ = makeFormat(15, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+    fBodyCenter_ = makeFormat(15, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
+    fBodyRight_  = makeFormat(15, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    fSmall_      = makeFormat(13, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
+    fSmallWrap_  = makeFormat(13, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+    fLetter_     = makeFormat(56, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
+    fPlus_       = makeFormat(48, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_TEXT_ALIGNMENT_CENTER);
+    for (auto* f : formats_) if (!f) return false;
+
+    loadSettings();
+    refreshLibrary();
+    return true;
+}
+
+// Use Segoe UI (every Windows 10/11 PC has it); fall back to whatever is installed.
+void Launcher::pickFontFamily() {
+    const wchar_t* preferred[] = {L"Segoe UI", L"Tahoma", L"Arial", L"Verdana", L"DejaVu Sans"};
+    IDWriteFontCollection* fonts = nullptr;
+    if (FAILED(dwrite_->GetSystemFontCollection(&fonts, FALSE)) || !fonts) return;
+    for (const wchar_t* name : preferred) {
+        UINT32 index = 0;
+        BOOL exists = FALSE;
+        if (SUCCEEDED(fonts->FindFamilyName(name, &index, &exists)) && exists) {
+            fontFamily_ = name;
+            release(fonts);
+            return;
+        }
+    }
+    // Last resort: the first family on the system.
+    IDWriteFontFamily* family = nullptr;
+    IDWriteLocalizedStrings* names = nullptr;
+    wchar_t buf[128] = {};
+    if (fonts->GetFontFamilyCount() > 0 && SUCCEEDED(fonts->GetFontFamily(0, &family)) &&
+        SUCCEEDED(family->GetFamilyNames(&names)) && SUCCEEDED(names->GetString(0, buf, 128)))
+        fontFamily_ = buf;
+    release(names);
+    release(family);
+    release(fonts);
+}
+
+IDWriteTextFormat* Launcher::makeFormat(float size, DWRITE_FONT_WEIGHT weight,
+                                        DWRITE_TEXT_ALIGNMENT align, bool singleLine) {
+    IDWriteTextFormat* f = nullptr;
+    dwrite_->CreateTextFormat(fontFamily_.c_str(), nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                              DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", &f);
+    if (f) {
+        f->SetTextAlignment(align);
+        f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        if (singleLine) {
+            f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            IDWriteInlineObject* ellipsis = nullptr;
+            dwrite_->CreateEllipsisTrimmingSign(f, &ellipsis);
+            DWRITE_TRIMMING trim = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            f->SetTrimming(&trim, ellipsis);
+            release(ellipsis);
+        }
+    }
+    formats_.push_back(f);
+    return f;
+}
+
+bool Launcher::createDeviceResources() {
+    if (target_) return true;
+    RECT rc;
+    GetClientRect(hwnd_, &rc);
+    auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                                              D2D1::PixelFormat(), float(dpi_), float(dpi_));
+    auto hwndProps = D2D1::HwndRenderTargetProperties(
+        hwnd_, D2D1::SizeU(UINT(rc.right - rc.left), UINT(rc.bottom - rc.top)));
+    if (FAILED(d2d_->CreateHwndRenderTarget(props, hwndProps, &target_))) return false;
+    if (FAILED(target_->CreateSolidColorBrush(D2D1::ColorF(kInk), &brush_))) return false;
+    return true;
+}
+
+void Launcher::releaseDeviceResources() {
+    release(brush_);
+    release(target_);
+}
+
+void Launcher::shutdown() {
+    releaseDeviceResources();
+    for (auto*& f : formats_) release(f);
+    release(dwrite_);
+    release(d2d_);
+}
+
+void Launcher::resize(UINT width, UINT height) {
+    if (target_) target_->Resize(D2D1::SizeU(width, height));
+    invalidate();
+}
+
+void Launcher::setDpi(UINT dpi) {
+    dpi_ = dpi ? dpi : 96;
+    if (target_) target_->SetDpi(float(dpi_), float(dpi_));
+    invalidate();
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+
+void Launcher::fill(const D2D1_RECT_F& r, UINT32 rgb, float radius, float alpha) {
+    brush_->SetColor(D2D1::ColorF(rgb, alpha));
+    if (radius > 0)
+        target_->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush_);
+    else
+        target_->FillRectangle(r, brush_);
+}
+
+void Launcher::text(const std::wstring& s, const D2D1_RECT_F& r, IDWriteTextFormat* fmt, UINT32 rgb) {
+    brush_->SetColor(D2D1::ColorF(rgb));
+    target_->DrawText(s.c_str(), UINT32(s.size()), fmt, r, brush_, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+void Launcher::paint() {
+    if (!createDeviceResources()) return;
+
+    hits_.clear();
+    D2D1_SIZE_F size = target_->GetSize();
+    const float w = size.width, h = size.height;
+
+    target_->BeginDraw();
+    target_->SetTransform(D2D1::Matrix3x2F::Identity());
+    target_->Clear(D2D1::ColorF(kBg));
+
+    const float x0 = kSidebarW + kPad;
+    const float contentW = std::max(0.0f, w - x0 - kPad);
+    target_->PushAxisAlignedClip(rect(kSidebarW, 0, w, h), D2D1_ANTIALIAS_MODE_ALIASED);
+    if (page_ == PageLibrary) drawLibrary(x0, contentW, h);
+    else drawSettings(x0, contentW, h);
+    target_->PopAxisAlignedClip();
+
+    drawSidebar(h);
+    drawToast(w, h);
+
+    if (target_->EndDraw() == HRESULT(D2DERR_RECREATE_TARGET)) {
+        releaseDeviceResources();
+        invalidate();
+    }
+}
+
+void Launcher::drawSidebar(float h) {
+    fill(rect(0, 0, kSidebarW, h), kSidebar);
+
+    // Logo: two offset squares, for the parallax effect.
+    fill(rect(24, 30, 46, 52), kTeal, 5);
+    fill(rect(32, 22, 54, 44), kCoral, 5, 0.85f);
+    text(L"Parallax", rect(66, 20, kSidebarW - 12, 56), fLogo_, kInk);
+
+    struct Nav { const wchar_t* label; Page page; int id; };
+    const Nav items[] = {
+        {L"Library", PageLibrary, IdNavLibrary},
+        {L"Settings", PageSettings, IdNavSettings},
+    };
+    float y = 96;
+    for (const auto& item : items) {
+        D2D1_RECT_F r = rect(12, y, kSidebarW - 12, y + 44);
+        bool selected = page_ == item.page;
+        if (selected) fill(r, kPanel, 10);
+        else if (hover_ == item.id) fill(r, kPanel, 10, 0.6f);
+        if (selected) fill(rect(r.left + 14, r.top + 17, r.left + 24, r.top + 27), kTeal, 5);
+        text(item.label, rect(r.left + 38, r.top, r.right - 12, r.bottom),
+             selected ? fBodyStrong_ : fBody_, selected ? kInk : kMuted);
+        addHit(r, item.id);
+        y += 52;
+    }
+
+    text(std::wstring(kVersion) + L"  ·  Desktop mode", rect(24, h - 48, kSidebarW - 12, h - 20),
+         fSmall_, kMuted);
+}
+
+void Launcher::drawLibrary(float x0, float w, float h) {
+    const float top = -scroll_;
+
+    text(L"Library", rect(x0, top + 28, x0 + w - 140, top + 76), fTitle_, kInk);
+    text(clockText(), rect(x0 + w - 140, top + 28, x0 + w, top + 76), fBodyRight_, kMuted);
+
+    std::wstring count = apps_.size() == 1 ? L"1 app" : std::to_wstring(apps_.size()) + L" apps";
+    text(count + L"  ·  drag .apk files onto this window to add them",
+         rect(x0, top + 76, x0 + w - 190, top + 108), fBody_, kMuted);
+
+    D2D1_RECT_F folder = rect(x0 + w - 170, top + 74, x0 + w, top + 110);
+    fill(folder, hover_ == IdOpenFolder ? kPanelHover : kPanel, 18);
+    text(L"Open apps folder", folder, fBodyCenter_, kInk);
+    addHit(folder, IdOpenFolder);
+
+    // Tile grid: "Add APK" first, then the apps.
+    const int cols = std::max(1, int((w + kGap) / (kTileW + kGap)));
+    const int total = int(apps_.size()) + 1;
+    for (int i = 0; i < total; ++i) {
+        float tx = x0 + (i % cols) * (kTileW + kGap);
+        float ty = top + kGridTop + (i / cols) * (kTileH + kGap);
+        D2D1_RECT_F r = rect(tx, ty, tx + kTileW, ty + kTileH);
+        if (r.bottom < 0 || r.top > h) continue;
+
+        if (i == 0) {
+            bool hot = hover_ == IdAddApk;
+            fill(r, hot ? kPanelHover : kPanel, 14);
+            brush_->SetColor(D2D1::ColorF(hot ? kTeal : kMuted));
+            target_->DrawRoundedRectangle(
+                D2D1::RoundedRect(rect(r.left + 1, r.top + 1, r.right - 1, r.bottom - 1), 13, 13),
+                brush_, 1.5f);
+            text(L"+", rect(r.left, r.top + 18, r.right, r.top + 100), fPlus_, hot ? kTeal : kInk);
+            text(L"Add APK", rect(r.left, r.top + 104, r.right, r.top + 134), fBodyCenter_, kInk);
+            addHit(r, IdAddApk);
+            continue;
+        }
+
+        const ApkEntry& app = apps_[i - 1];
+        const int id = IdApp + (i - 1);
+        const bool hot = hover_ == id;
+        fill(r, hot ? kPanelHover : kPanel, 14);
+        D2D1_RECT_F art = rect(r.left + 8, r.top + 8, r.right - 8, r.bottom - 58);
+        fill(art, colorFor(app.name), 9, hot ? 1.0f : 0.9f);
+        std::wstring letter = app.name.empty() ? L"?" : app.name.substr(0, 1);
+        CharUpperBuffW(&letter[0], 1);
+        text(letter, art, fLetter_, 0xFFFFFF);
+        text(app.name, rect(r.left + 14, r.bottom - 54, r.right - 14, r.bottom - 30), fBodyStrong_, kInk);
+        text(formatSize(app.bytes), rect(r.left + 14, r.bottom - 32, r.right - 14, r.bottom - 10),
+             fSmall_, kMuted);
+        addHit(r, id);
+    }
+
+    const int rows = (total + cols - 1) / cols;
+    float bottom = kGridTop + rows * (kTileH + kGap);
+    if (apps_.empty()) {
+        text(L"No apps yet. Add an APK you own: click Add APK, or drag the file onto this window. "
+             L"Running apps comes in a later version; for now Parallax keeps your library.",
+             rect(x0, top + bottom + 4, x0 + std::min(w, 560.0f), top + bottom + 60), fSmallWrap_, kMuted);
+        bottom += 70;
+    }
+    maxScroll_ = std::max(0.0f, bottom + kPad - h);
+}
+
+void Launcher::drawSettings(float x0, float w, float h) {
+    (void)h;
+    text(L"Settings", rect(x0, 28, x0 + w - 140, 76), fTitle_, kInk);
+    text(clockText(), rect(x0 + w - 140, 28, x0 + w, 76), fBodyRight_, kMuted);
+
+    struct Row { int id; const wchar_t* label; std::wstring detail; std::wstring value; };
+    const Row rows[] = {
+        {IdSetPassthrough, L"Passthrough background",
+         L"Games that ask to see your real room get this color instead.",
+         kPassthroughColors[passthroughColor_].name},
+        {IdSetControls, L"Controls",
+         L"Keyboard and mouse stand in for the headset and controllers.",
+         L"Keyboard and mouse"},
+        {IdSetFolder, L"Apps folder", library::appsFolder(), L"Open folder"},
+        {IdSetAbout, L"About",
+         std::wstring(L"Parallax ") + kVersion + L". Running apps isn't built yet.",
+         L"Source on GitHub"},
+    };
+
+    float y = 104;
+    for (const auto& row : rows) {
+        D2D1_RECT_F r = rect(x0, y, x0 + w, y + 76);
+        fill(r, kPanel, 12);
+        const float btnW = 210;
+        text(row.label, rect(r.left + 20, r.top + 12, r.right - btnW - 40, r.top + 40), fBodyStrong_, kInk);
+        text(row.detail, rect(r.left + 20, r.top + 38, r.right - btnW - 40, r.top + 64), fSmall_, kMuted);
+
+        D2D1_RECT_F b = rect(r.right - btnW - 16, r.top + 18, r.right - 16, r.bottom - 18);
+        fill(b, hover_ == row.id ? kPanelHover : kBg, 20);
+        if (row.id == IdSetPassthrough) {
+            D2D1_RECT_F sw = rect(b.left + 14, b.top + 11, b.left + 32, b.top + 29);
+            fill(sw, kPassthroughColors[passthroughColor_].rgb, 4);
+            brush_->SetColor(D2D1::ColorF(kMuted));
+            target_->DrawRoundedRectangle(D2D1::RoundedRect(sw, 4, 4), brush_, 1);
+            text(row.value, rect(b.left + 40, b.top, b.right - 12, b.bottom), fBody_, kInk);
+        } else {
+            text(row.value, b, fBodyCenter_, kInk);
+        }
+        addHit(b, row.id);
+        y += 88;
+    }
+    maxScroll_ = 0;
+}
+
+void Launcher::drawToast(float w, float h) {
+    if (toast_.empty()) return;
+    const float tw = std::min(560.0f, w - kSidebarW - 2 * kPad);
+    const float cx = kSidebarW + (w - kSidebarW) / 2;
+    D2D1_RECT_F r = rect(cx - tw / 2, h - 84, cx + tw / 2, h - 36);
+    fill(r, kPanelHover, 12);
+    fill(rect(r.left, r.top, r.left + 6, r.bottom), kTeal, 0);
+    text(toast_, rect(r.left + 22, r.top, r.right - 16, r.bottom), fBody_, kInk);
+}
+
+// ---------------------------------------------------------------------------
+// Input
+
+int Launcher::hitTest(float x, float y) const {
+    for (auto it = hits_.rbegin(); it != hits_.rend(); ++it)
+        if (inside(it->rect, x, y)) return it->id;
+    return IdNone;
+}
+
+void Launcher::mouseMove(int x, int y) {
+    int id = hitTest(toDip(x), toDip(y));
+    if (id != hover_) {
+        hover_ = id;
+        invalidate();
+    }
+}
+
+void Launcher::mouseLeave() {
+    if (hover_ != IdNone) {
+        hover_ = IdNone;
+        invalidate();
+    }
+}
+
+void Launcher::click(int x, int y, bool rightButton) {
+    int id = hitTest(toDip(x), toDip(y));
+    if (id != IdNone) onCommand(id, rightButton);
+}
+
+void Launcher::wheel(int delta) {
+    scroll_ = std::clamp(scroll_ - delta * 60.0f / WHEEL_DELTA, 0.0f, maxScroll_);
+    invalidate();
+}
+
+void Launcher::onCommand(int id, bool rightButton) {
+    if (id >= IdApp) {
+        size_t index = size_t(id - IdApp);
+        if (index >= apps_.size()) return;
+        const ApkEntry app = apps_[index];
+        if (rightButton) {
+            std::wstring q = L"Remove " + app.name + L" from your library?\n\n"
+                             L"This deletes the copy in the Parallax apps folder.";
+            if (MessageBoxW(hwnd_, q.c_str(), L"Parallax", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                if (library::removeApk(app)) showToast(L"Removed " + app.name + L".");
+                else showToast(L"Couldn't remove " + app.name + L".");
+                refreshLibrary();
+            }
+        } else {
+            showToast(L"Running apps comes in a later version. Right-click to remove.");
+        }
+        return;
+    }
+
+    switch (id) {
+    case IdNavLibrary:
+        page_ = PageLibrary;
+        scroll_ = 0;
+        break;
+    case IdNavSettings:
+        page_ = PageSettings;
+        scroll_ = 0;
+        break;
+    case IdAddApk:
+        addApkWithDialog();
+        break;
+    case IdOpenFolder:
+    case IdSetFolder:
+        ShellExecuteW(hwnd_, L"open", library::appsFolder().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        break;
+    case IdSetPassthrough:
+        passthroughColor_ = (passthroughColor_ + 1) % kPassthroughCount;
+        saveSettings();
+        break;
+    case IdSetControls:
+        showToast(L"Keyboard and mouse is the only option for now.");
+        break;
+    case IdSetAbout:
+        ShellExecuteW(hwnd_, L"open", kRepoUrl, nullptr, nullptr, SW_SHOWNORMAL);
+        break;
+    }
+    invalidate();
+}
+
+void Launcher::addApkWithDialog() {
+    wchar_t file[MAX_PATH] = {};
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = hwnd_;
+    ofn.lpstrFilter = L"Android apps (*.apk)\0*.apk\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrTitle = L"Add an APK you own";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) return;
+
+    std::wstring error;
+    if (library::addApk(file, error)) showToast(L"Added to your library.");
+    else showToast(error);
+    refreshLibrary();
+}
+
+void Launcher::dropFiles(HDROP drop) {
+    UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+    int added = 0;
+    std::wstring lastError;
+    for (UINT i = 0; i < count; ++i) {
+        wchar_t path[MAX_PATH];
+        if (!DragQueryFileW(drop, i, path, MAX_PATH)) continue;
+        std::wstring error;
+        if (library::addApk(path, error)) ++added;
+        else lastError = error;
+    }
+    DragFinish(drop);
+
+    page_ = PageLibrary;
+    if (added > 0) showToast(added == 1 ? L"Added 1 app." : L"Added " + std::to_wstring(added) + L" apps.");
+    else if (!lastError.empty()) showToast(lastError);
+    refreshLibrary();
+}
+
+void Launcher::refreshLibrary() {
+    apps_ = library::scan();
+    if (hover_ >= IdApp) hover_ = IdNone;
+    invalidate();
+}
+
+void Launcher::showToast(const std::wstring& message) {
+    toast_ = message;
+    toastUntil_ = GetTickCount64() + 3500;
+    invalidate();
+}
+
+void Launcher::tick() {
+    if (!toast_.empty() && GetTickCount64() >= toastUntil_) toast_.clear();
+    invalidate();  // keeps the clock current
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+
+void Launcher::loadSettings() {
+    int v = GetPrivateProfileIntW(L"Passthrough", L"Color", 0, library::settingsFile().c_str());
+    passthroughColor_ = (v >= 0 && v < kPassthroughCount) ? v : 0;
+}
+
+void Launcher::saveSettings() {
+    WritePrivateProfileStringW(L"Passthrough", L"Color", std::to_wstring(passthroughColor_).c_str(),
+                               library::settingsFile().c_str());
+}
