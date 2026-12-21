@@ -8,10 +8,14 @@
 #include <dxgi.h>
 #include <d2d1_1.h>
 #include <dwrite.h>
+#include <functional>
+#include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
 #include "library.h"
+#include "quest.h"
 #include "scene.h"
 
 class Launcher {
@@ -35,12 +39,18 @@ public:
     // True while the camera is still easing toward the mouse: keep drawing frames.
     bool animating() const;
 
+    // Posted to the window by the import worker thread.
+    static constexpr UINT kWorkerMessage = WM_APP + 1;
+    void invalidateFromWorker();
+
 private:
-    enum Page { PageLibrary, PageStore, PageSettings };
+    enum Page { PageLibrary, PageStore, PageSettings, PageImport };
     enum Id {
         IdNone = 0,
         IdNavLibrary, IdNavStore, IdNavSettings, IdOpenFolder, IdAddApk,
         IdSetPassthrough, IdSetRoom, IdSetControls, IdSetFolder, IdSetAbout,
+        IdImportTile, IdImportAction, IdImportRefresh, IdImportHelp,
+        IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
         IdApp = 1000,  // IdApp + index into apps_
     };
@@ -56,6 +66,34 @@ private:
     void drawStore(float x0, float w, float h);
     void drawSettings(float x0, float w, float h);
     void drawToast(float w, float h);
+    void drawImport(float x0, float w, float h);
+    void drawSteps(float x0, float y, float w, const wchar_t* const* steps, int count);
+
+    // Quest import. The worker thread runs adb and fills imp_ under impMutex_.
+    enum ImportState {
+        ImpChecking, ImpNeedTools, ImpDownloading, ImpNoDevice, ImpUnauthorized,
+        ImpReady, ImpImporting, ImpDone, ImpError,
+    };
+    struct ImportStatus {
+        ImportState state = ImpChecking;
+        std::wstring adb, serial, model;
+        std::vector<quest::Package> packages;
+        float progress = -1;
+        std::wstring message;   // progress text or error
+        std::wstring imported;  // library name of the last import
+        bool busy = false;
+        bool libraryChanged = false;  // an import finished: rescan the apps folder
+    };
+    void openImport();
+    void startImportCheck();
+    void startToolsDownload();
+    void startImport(size_t index);
+    void runWorker(void (Launcher::*job)(size_t), size_t arg);
+    void jobCheck(size_t);
+    void jobDownload(size_t);
+    void jobImport(size_t index);
+    void setImport(const std::function<void(ImportStatus&)>& change);
+    ImportStatus importSnapshot();
 
     void pickFontFamily();
     bool createDeviceResources();
@@ -128,4 +166,9 @@ private:
     ULONGLONG toastUntil_ = 0;
 
     int passthroughColor_ = 0;  // index into kPassthroughColors
+
+    mutable std::mutex impMutex_;
+    ImportStatus imp_;
+    std::thread worker_;
+    ULONGLONG lastDevicePoll_ = 0;
 };

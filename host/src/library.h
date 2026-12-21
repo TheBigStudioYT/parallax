@@ -26,7 +26,7 @@ std::vector<ApkEntry> scan();
 // Copies an .apk into the apps folder. On failure returns false and sets `error`.
 bool addApk(const std::wstring& source, std::wstring& error);
 
-// Deletes the .apk from the apps folder.
+// Deletes the .apk from the apps folder, and its <name>_data folder if it has one.
 bool removeApk(const ApkEntry& entry);
 
 } // namespace library

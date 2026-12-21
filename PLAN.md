@@ -156,6 +156,14 @@ bakes all lighting, shadows, AO, haze, sea reflections (with real 3D swells) and
 the window light shafts into textures with Blender Cycles; the launcher draws only
 textured triangles (Direct3D 11) and moves the camera slightly with the mouse.
 
+### Import from Quest (done, v0.4.0)
+
+The launcher copies installed apps from the person's own headset over USB with
+`adb` (`pm list packages -3`, `pm path`, `adb pull`, plus `/sdcard/Android/obb/<pkg>`).
+adb is found locally or downloaded from Google with the person's consent.
+System apps (`com.oculus.*`, `com.meta.*`, ...) are hidden. No DRM is touched: entitlement
+checks still apply when the app runs, so Platform SDK titles stay unsupported.
+
 ### Phase 5: Usability (ongoing)
 
 - Launcher: add APK → check compatibility → one-click launch.

@@ -101,6 +101,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_launcher.tick();
         return 0;
 
+    case Launcher::kWorkerMessage:  // the Quest import worker has news
+        g_launcher.invalidateFromWorker();
+        return 0;
+
     case WM_GETMINMAXINFO: {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
         UINT dpi = windowDpi(hwnd);

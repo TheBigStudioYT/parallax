@@ -1,5 +1,7 @@
 #include "library.h"
 
+#include <filesystem>
+
 #include <algorithm>
 #include <cwctype>
 
@@ -95,7 +97,11 @@ bool addApk(const std::wstring& source, std::wstring& error) {
 }
 
 bool removeApk(const ApkEntry& entry) {
-    return DeleteFileW(entry.path.c_str()) != 0;
+    if (!DeleteFileW(entry.path.c_str())) return false;
+    // Games imported from a headset keep their extra files next to the APK.
+    std::error_code ec;
+    std::filesystem::remove_all(appsFolder() + L"\\" + entry.name + L"_data", ec);
+    return true;
 }
 
 } // namespace library

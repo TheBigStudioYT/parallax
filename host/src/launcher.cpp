@@ -36,8 +36,10 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.3.0";
+const wchar_t* kVersion = L"v0.4.0";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
+const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
+const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
 
 // The Store page: official places to get VR games. Parallax only opens them in the
 // person's own web browser; it never downloads anything from them.
@@ -295,6 +297,8 @@ void Launcher::releaseDeviceResources() {
 }
 
 void Launcher::shutdown() {
+    // An adb command may still be running; let it finish on its own while the app exits.
+    if (worker_.joinable()) worker_.detach();
     releaseDeviceResources();
     for (auto*& f : formats_) release(f);
     release(dwrite_);
@@ -317,7 +321,22 @@ void Launcher::setDpi(UINT dpi) {
 }
 
 bool Launcher::animating() const {
+    if (page_ == PageImport) {
+        // The progress bar moves while copying.
+        std::lock_guard<std::mutex> lock(impMutex_);
+        if (imp_.state == ImpDownloading || imp_.state == ImpImporting) return true;
+    }
     return roomVisible() && (std::fabs(lookX_ - lookTargetX_) > 0.0005f || std::fabs(lookY_ - lookTargetY_) > 0.0005f);
+}
+
+void Launcher::invalidateFromWorker() {
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(impMutex_);
+        std::swap(changed, imp_.libraryChanged);
+    }
+    if (changed) refreshLibrary();  // show the imported game straight away
+    invalidate();
 }
 
 // ---------------------------------------------------------------------------
@@ -392,6 +411,7 @@ void Launcher::paint() {
     target_->PushAxisAlignedClip(rect(kSidebarW, 0, w, h), D2D1_ANTIALIAS_MODE_ALIASED);
     if (page_ == PageLibrary) drawLibrary(x0, contentW, h);
     else if (page_ == PageStore) drawStore(x0, contentW, h);
+    else if (page_ == PageImport) drawImport(x0, contentW, h);
     else drawSettings(x0, contentW, h);
     target_->PopAxisAlignedClip();
 
@@ -424,7 +444,7 @@ void Launcher::drawSidebar(float h) {
     float y = 96;
     for (const auto& item : items) {
         D2D1_RECT_F r = rect(12, y, kSidebarW - 12, y + 44);
-        bool selected = page_ == item.page;
+        bool selected = page_ == item.page || (page_ == PageImport && item.page == PageLibrary);
         if (selected) fill(r, kPanel, 10);
         else if (hover_ == item.id) fill(r, kPanel, 10, 0.6f);
         if (selected) fill(rect(r.left + 14, r.top + 17, r.left + 24, r.top + 27), kTeal, 5);
@@ -453,9 +473,10 @@ void Launcher::drawLibrary(float x0, float w, float h) {
     text(L"Open apps folder", folder, fBodyCenter_, kInk);
     addHit(folder, IdOpenFolder);
 
-    // Tile grid: "Add APK" first, then the apps.
+    // Tile grid: "Add APK" and "Import from Quest" first, then the apps.
     const int cols = std::max(1, int((w + kGap) / (kTileW + kGap)));
-    const int total = int(apps_.size()) + 1;
+    const int kFixedTiles = 2;
+    const int total = int(apps_.size()) + kFixedTiles;
     for (int i = 0; i < total; ++i) {
         float tx = x0 + (i % cols) * (kTileW + kGap);
         float ty = top + kGridTop + (i / cols) * (kTileH + kGap);
@@ -474,9 +495,30 @@ void Launcher::drawLibrary(float x0, float w, float h) {
             addHit(r, IdAddApk);
             continue;
         }
+        if (i == 1) {
+            bool hot = hover_ == IdImportTile;
+            fill(r, hot ? kPanelHover : kPanel, 14);
+            brush_->SetColor(D2D1::ColorF(hot ? kCoral : kMuted));
+            target_->DrawRoundedRectangle(
+                D2D1::RoundedRect(rect(r.left + 1, r.top + 1, r.right - 1, r.bottom - 1), 13, 13),
+                brush_, 1.5f);
+            // A small headset: visor with two lenses and a strap.
+            const float cx = (r.left + r.right) / 2, cy = r.top + 60;
+            const UINT32 c = hot ? kCoral : kInk;
+            brush_->SetColor(D2D1::ColorF(c));
+            target_->DrawRoundedRectangle(D2D1::RoundedRect(rect(cx - 34, cy - 18, cx + 34, cy + 18), 12, 12),
+                                          brush_, 3);
+            target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 14, cy), 7, 7), brush_);
+            target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 14, cy), 7, 7), brush_);
+            target_->DrawLine(D2D1::Point2F(cx - 34, cy - 4), D2D1::Point2F(cx - 46, cy - 10), brush_, 3);
+            target_->DrawLine(D2D1::Point2F(cx + 34, cy - 4), D2D1::Point2F(cx + 46, cy - 10), brush_, 3);
+            text(L"Import from Quest", rect(r.left, r.top + 104, r.right, r.top + 134), fBodyCenter_, kInk);
+            addHit(r, IdImportTile);
+            continue;
+        }
 
-        const ApkEntry& app = apps_[i - 1];
-        const int id = IdApp + (i - 1);
+        const ApkEntry& app = apps_[i - kFixedTiles];
+        const int id = IdApp + (i - kFixedTiles);
         const bool hot = hover_ == id;
         fill(r, hot ? kPanelHover : kPanel, 14);
         D2D1_RECT_F art = rect(r.left + 8, r.top + 8, r.right - 8, r.bottom - 58);
@@ -493,7 +535,8 @@ void Launcher::drawLibrary(float x0, float w, float h) {
     const int rows = (total + cols - 1) / cols;
     float bottom = kGridTop + rows * (kTileH + kGap);
     if (apps_.empty()) {
-        text(L"No apps yet. Add an APK you own: click Add APK, or drag the file onto this window. "
+        text(L"No apps yet. Add an APK you own (click Add APK, or drag the file onto this window), "
+             L"or copy games from your headset with Import from Quest. "
              L"Running apps comes in a later version; for now Parallax keeps your library.",
              rect(x0, top + bottom + 4, x0 + std::min(w, 560.0f), top + bottom + 60), fSmallWrap_, kMuted);
         bottom += 70;
@@ -653,6 +696,11 @@ void Launcher::onCommand(int id, bool rightButton) {
         return;
     }
 
+    if (id >= IdImportPkg && id < IdApp) {
+        startImport(size_t(id - IdImportPkg));
+        return;
+    }
+
     if (id >= IdStore && id < IdStore + kStoreCount) {
         const StoreLink& st = kStores[id - IdStore];
         ShellExecuteW(hwnd_, L"open", st.url, nullptr, nullptr, SW_SHOWNORMAL);
@@ -676,6 +724,25 @@ void Launcher::onCommand(int id, bool rightButton) {
     case IdAddApk:
         addApkWithDialog();
         break;
+    case IdImportTile:
+        openImport();
+        break;
+    case IdImportRefresh:
+        startImportCheck();
+        break;
+    case IdImportHelp:
+        ShellExecuteW(hwnd_, L"open", kDevModeHelpUrl, nullptr, nullptr, SW_SHOWNORMAL);
+        break;
+    case IdImportAction: {
+        ImportStatus st = importSnapshot();
+        if (st.busy) break;
+        if (st.state == ImpNeedTools) startToolsDownload();
+        else if (st.state == ImpDone) {
+            page_ = PageLibrary;
+            scroll_ = 0;
+        } else startImportCheck();
+        break;
+    }
     case IdOpenFolder:
     case IdSetFolder:
         ShellExecuteW(hwnd_, L"open", library::appsFolder().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -750,6 +817,11 @@ void Launcher::showToast(const std::wstring& message) {
 
 void Launcher::tick() {
     if (!toast_.empty() && GetTickCount64() >= toastUntil_) toast_.clear();
+    // While waiting for a headset, look again every few seconds so plugging it in just works.
+    if (page_ == PageImport && GetTickCount64() - lastDevicePoll_ >= 3000) {
+        ImportStatus st = importSnapshot();
+        if (!st.busy && (st.state == ImpNoDevice || st.state == ImpUnauthorized)) startImportCheck();
+    }
     invalidate();  // keeps the clock current
 }
 
@@ -766,4 +838,323 @@ void Launcher::saveSettings() {
     WritePrivateProfileStringW(L"Passthrough", L"Color", std::to_wstring(passthroughColor_).c_str(),
                                library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Background", L"Room", room3d_ ? L"1" : L"0", library::settingsFile().c_str());
+}
+
+// ---------------------------------------------------------------------------
+// Import from Quest
+//
+// A worker thread runs adb (see quest.h) and records what it found in imp_. The UI
+// thread only reads a copy of it, so drawing never waits on the headset.
+
+void Launcher::setImport(const std::function<void(ImportStatus&)>& change) {
+    {
+        std::lock_guard<std::mutex> lock(impMutex_);
+        change(imp_);
+    }
+    PostMessageW(hwnd_, kWorkerMessage, 0, 0);
+}
+
+Launcher::ImportStatus Launcher::importSnapshot() {
+    std::lock_guard<std::mutex> lock(impMutex_);
+    return imp_;
+}
+
+void Launcher::runWorker(void (Launcher::*job)(size_t), size_t arg) {
+    {
+        std::lock_guard<std::mutex> lock(impMutex_);
+        if (imp_.busy) return;
+        imp_.busy = true;
+    }
+    if (worker_.joinable()) worker_.join();  // the last job has finished (busy was false)
+    worker_ = std::thread([this, job, arg] {
+        HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        (this->*job)(arg);
+        if (SUCCEEDED(co)) CoUninitialize();
+        setImport([](ImportStatus& s) { s.busy = false; });
+    });
+}
+
+void Launcher::openImport() {
+    page_ = PageImport;
+    scroll_ = 0;
+    ImportStatus st = importSnapshot();
+    if (!st.busy && st.state != ImpReady) startImportCheck();
+}
+
+void Launcher::startImportCheck() {
+    lastDevicePoll_ = GetTickCount64();
+    runWorker(&Launcher::jobCheck, 0);
+}
+
+void Launcher::startToolsDownload() {
+    std::wstring q =
+        L"To talk to your headset over USB, Parallax needs Android's adb tool.\n\n"
+        L"It will download Google's Android SDK Platform-Tools (about 7 MB) from dl.google.com "
+        L"into your Parallax folder. By downloading, you agree to the Android SDK terms:\n";
+    q += kToolsTermsUrl;
+    q += L"\n\nDownload now?";
+    if (MessageBoxW(hwnd_, q.c_str(), L"Parallax", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    runWorker(&Launcher::jobDownload, 0);
+}
+
+void Launcher::startImport(size_t index) {
+    ImportStatus st = importSnapshot();
+    if (st.busy || st.state != ImpReady || index >= st.packages.size()) return;
+    runWorker(&Launcher::jobImport, index);
+}
+
+void Launcher::jobCheck(size_t) {
+    // Keep showing the list while refreshing it, rather than flashing "Checking".
+    setImport([](ImportStatus& s) {
+        if (s.state != ImpReady && s.state != ImpNoDevice && s.state != ImpUnauthorized) {
+            s.state = ImpChecking;
+            s.message.clear();
+        }
+    });
+
+    std::wstring adb = quest::findAdb();
+    if (adb.empty()) {
+        setImport([](ImportStatus& s) { s.state = ImpNeedTools; });
+        return;
+    }
+
+    std::wstring error;
+    auto devices = quest::listDevices(adb, error);
+    if (!error.empty()) {
+        setImport([&](ImportStatus& s) { s.state = ImpError; s.message = error; });
+        return;
+    }
+    const quest::Device* ready = nullptr;
+    bool unauthorized = false;
+    for (const auto& d : devices) {
+        if (d.state == L"device") { ready = &d; break; }
+        if (d.state == L"unauthorized") unauthorized = true;
+    }
+    if (!ready) {
+        setImport([&](ImportStatus& s) {
+            s.adb = adb;
+            s.state = unauthorized ? ImpUnauthorized : ImpNoDevice;
+            s.packages.clear();
+        });
+        return;
+    }
+
+    auto pkgs = quest::listPackages(adb, ready->serial, error);
+    quest::Device dev = *ready;
+    setImport([&](ImportStatus& s) {
+        s.adb = adb;
+        s.serial = dev.serial;
+        s.model = dev.model.empty() ? L"Headset" : dev.model;
+        if (!error.empty()) {
+            s.state = ImpError;
+            s.message = error;
+            return;
+        }
+        s.state = ImpReady;
+        s.packages = pkgs;
+    });
+}
+
+void Launcher::jobDownload(size_t) {
+    setImport([](ImportStatus& s) { s.state = ImpDownloading; s.progress = -1; s.message.clear(); });
+    std::wstring error;
+    std::wstring adb = quest::downloadTools(
+        [this](float p, const std::wstring& m) {
+            setImport([&](ImportStatus& s) { s.progress = p; s.message = m; });
+        },
+        error);
+    if (adb.empty()) {
+        setImport([&](ImportStatus& s) { s.state = ImpError; s.message = error; });
+        return;
+    }
+    jobCheck(0);
+}
+
+void Launcher::jobImport(size_t index) {
+    ImportStatus st = importSnapshot();
+    if (index >= st.packages.size()) return;
+    const quest::Package pkg = st.packages[index];
+    setImport([&](ImportStatus& s) {
+        s.state = ImpImporting;
+        s.progress = -1;
+        s.message = L"Starting...";
+        s.imported = pkg.name;
+    });
+    std::wstring error;
+    std::wstring name = quest::importPackage(
+        st.adb, st.serial, pkg,
+        [this](float p, const std::wstring& m) {
+            setImport([&](ImportStatus& s) { s.progress = p; s.message = m; });
+        },
+        error);
+    setImport([&](ImportStatus& s) {
+        if (name.empty()) {
+            s.state = ImpError;
+            s.message = error;
+        } else {
+            s.state = ImpDone;
+            s.imported = name;
+            s.libraryChanged = true;
+        }
+    });
+}
+
+void Launcher::drawSteps(float x0, float y, float w, const wchar_t* const* steps, int count) {
+    for (int i = 0; i < count; ++i) {
+        D2D1_RECT_F dot = rect(x0, y + 2, x0 + 26, y + 28);
+        fill(dot, kBg, 13);
+        text(std::to_wstring(i + 1), dot, fBodyCenter_, kTeal);
+        text(steps[i], rect(x0 + 40, y, x0 + w, y + 30), fSmallWrap_, kInk);
+        y += 44;
+    }
+}
+
+void Launcher::drawImport(float x0, float w, float h) {
+    const ImportStatus st = importSnapshot();
+    const float top = -scroll_;
+
+    text(L"Import from Quest", rect(x0, top + 28, x0 + w - 140, top + 76), fTitle_, kInk);
+    text(clockText(), rect(x0 + w - 140, top + 28, x0 + w, top + 76), fBodyRight_, kMuted);
+    text(L"Copy games you own from your headset into your Library, over a USB cable.",
+         rect(x0, top + 76, x0 + w, top + 108), fBody_, kMuted);
+
+    // Status card: what is happening, and the one thing to do next.
+    D2D1_RECT_F card = rect(x0, top + kGridTop - 16, x0 + w, top + kGridTop + 120);
+    fill(card, kPanel, 14);
+    UINT32 accent = kTeal;
+    std::wstring heading, body, action;
+    switch (st.state) {
+    case ImpChecking:
+        heading = L"Looking for your headset...";
+        body = L"One moment.";
+        break;
+    case ImpNeedTools:
+        heading = L"One-time setup: Android's USB tool";
+        body = L"Parallax uses Google's free adb tool to talk to the headset. It's about 7 MB.";
+        action = L"Get it";
+        break;
+    case ImpDownloading:
+        heading = L"Getting Android's USB tool";
+        body = st.message;
+        break;
+    case ImpNoDevice:
+        heading = L"No headset found";
+        body = L"Plug your Quest into this PC with a USB-C cable and follow the steps below. "
+               L"Parallax keeps looking.";
+        accent = kCoral;
+        break;
+    case ImpUnauthorized:
+        heading = L"Allow this PC on your headset";
+        body = L"Put the headset on. When it asks \"Allow USB debugging?\", tick \"Always allow from this "
+               L"computer\" and tap Allow.";
+        accent = kCoral;
+        break;
+    case ImpReady:
+        heading = st.model + L" connected";
+        body = st.packages.empty() ? L"No games found on the headset. Games from Meta itself can't be copied."
+                                   : L"Pick a game to copy into your Library.";
+        action = L"Refresh";
+        break;
+    case ImpImporting:
+        heading = L"Copying " + st.imported;
+        body = st.message;
+        break;
+    case ImpDone:
+        heading = st.imported + L" is in your Library";
+        body = L"Its APK and game data were copied. The game on your headset is untouched.";
+        action = L"Go to Library";
+        break;
+    case ImpError:
+        heading = L"Something went wrong";
+        body = st.message.empty() ? L"Try again." : st.message;
+        action = L"Try again";
+        accent = kCoral;
+        break;
+    }
+    fill(rect(card.left, card.top + 18, card.left + 5, card.bottom - 18), accent, 2);
+    const float textRight = card.right - (action.empty() ? 24 : 200);
+    text(heading, rect(card.left + 28, card.top + 20, textRight, card.top + 52), fHeading_, kInk);
+    text(body, rect(card.left + 28, card.top + 56, textRight, card.top + 100), fSmallWrap_, kMuted);
+    if (!action.empty()) {
+        D2D1_RECT_F b = rect(card.right - 180, card.top + 26, card.right - 24, card.top + 64);
+        bool hot = hover_ == IdImportAction && !st.busy;
+        fill(b, hot ? kTeal : kBg, 19);
+        text(action, b, fBodyCenter_, hot ? kBg : kInk);
+        if (!st.busy) addHit(b, IdImportAction);
+    }
+    if (st.state == ImpDownloading || st.state == ImpImporting) {
+        D2D1_RECT_F bar = rect(card.left + 28, card.bottom - 26, card.right - 28, card.bottom - 18);
+        fill(bar, kBg, 4);
+        float p = st.progress;
+        if (p < 0) {  // unknown: a sliding segment
+            float t = float(GetTickCount64() % 1600) / 1600.0f;
+            float bw = (bar.right - bar.left) * 0.25f;
+            float bx = bar.left + (bar.right - bar.left - bw) * t;
+            fill(rect(bx, bar.top, bx + bw, bar.bottom), accent, 4);
+        } else {
+            fill(rect(bar.left, bar.top, bar.left + (bar.right - bar.left) * p, bar.bottom), accent, 4);
+        }
+    }
+
+    float y = card.bottom - top + 24;  // layout position (unscrolled)
+    if (st.state == ImpNoDevice || st.state == ImpUnauthorized || st.state == ImpNeedTools) {
+        const float panelW = std::min(w, 760.0f);
+        fill(rect(x0, top + y, x0 + panelW, top + y + 50 + 4 * 44 + 56), kPanel, 14);
+        text(L"Set up your headset (once)", rect(x0 + 24, top + y + 12, x0 + panelW, top + y + 42),
+             fBodyStrong_, kInk);
+        y += 54;
+        const wchar_t* steps[] = {
+            L"Create a free developer organization at developers.meta.com with the account your headset uses.",
+            L"On your phone, open the Meta Horizon app: Devices, your headset, Headset settings, "
+            L"Developer mode. Turn it on.",
+            L"Restart the headset, then connect it to this PC with a USB-C cable that carries data.",
+            L"Put the headset on and allow USB debugging for this computer.",
+        };
+        drawSteps(x0 + 24, top + y, panelW - 48, steps, 4);
+        y += 4 * 44;
+        D2D1_RECT_F help = rect(x0 + 24, top + y, x0 + 24 + 220, top + y + 36);
+        fill(help, hover_ == IdImportHelp ? kPanelHover : kBg, 18);
+        text(L"Meta's setup guide", help, fBodyCenter_, kInk);
+        addHit(help, IdImportHelp);
+        y += 76;
+    }
+
+    if (!st.packages.empty() && (st.state == ImpReady || st.state == ImpImporting || st.state == ImpDone)) {
+        text(L"On your headset", rect(x0, top + y, x0 + w, top + y + 30), fBodyStrong_, kInk);
+        y += 38;
+        for (size_t i = 0; i < st.packages.size(); ++i) {
+            const auto& pkg = st.packages[i];
+            const bool have = std::any_of(apps_.begin(), apps_.end(), [&](const ApkEntry& a) {
+                return _wcsicmp(a.name.c_str(), pkg.name.c_str()) == 0;
+            });
+            const int id = IdImportPkg + int(i);
+            const bool canClick = !have && !st.busy && st.state != ImpImporting;
+            const bool hot = hover_ == id && canClick;
+            D2D1_RECT_F r = rect(x0, top + y, x0 + w, top + y + 60);
+            if (r.bottom > 0 && r.top < h) {
+                fill(r, hot ? kPanelHover : kPanel, 12);
+                D2D1_RECT_F icon = rect(r.left + 12, r.top + 10, r.left + 52, r.top + 50);
+                fill(icon, colorFor(pkg.name), 8);
+                std::wstring letter = pkg.name.empty() ? L"?" : pkg.name.substr(0, 1);
+                CharUpperBuffW(&letter[0], 1);
+                text(letter, icon, fBodyCenter_, 0xFFFFFF);
+                text(pkg.name, rect(r.left + 66, r.top + 8, r.right - 170, r.top + 32), fBodyStrong_, kInk);
+                text(pkg.id, rect(r.left + 66, r.top + 32, r.right - 170, r.top + 52), fSmall_, kMuted);
+                D2D1_RECT_F b = rect(r.right - 150, r.top + 13, r.right - 14, r.bottom - 13);
+                fill(b, hot ? kTeal : kBg, 17);
+                text(have ? L"In Library" : L"Import", b, fBodyCenter_, hot ? kBg : (have ? kMuted : kInk));
+                if (canClick) addHit(r, id);
+            }
+            y += 68;
+        }
+        y += 8;
+    }
+
+    D2D1_RECT_F note = rect(x0, top + y, x0 + std::min(w, 720.0f), top + y + 48);
+    fill(note, kPanel, 12);
+    text(L"Only import games you own. Parallax copies files from your own headset; it doesn't unlock "
+         L"anything. Games that check your Meta account online may not run.",
+         rect(note.left + 16, note.top, note.right - 16, note.bottom), fSmallWrap_, kMuted);
+    y += 48;
+    maxScroll_ = std::max(0.0f, y + kPad - h);
 }

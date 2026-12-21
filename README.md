@@ -8,6 +8,23 @@ Run standalone Quest apps on a Windows PC (working name). See [PLAN.md](PLAN.md)
 
 Your APKs are kept in `%USERPROFILE%\Parallax\Apps` and settings in `%USERPROFILE%\Parallax\settings.ini`.
 
+## Import from Quest
+
+The **Import from Quest** tile copies games you own from your own headset into the
+Library over a USB cable. It uses Google's `adb` tool: Parallax uses one you already
+have (Android Studio's, or one on your PATH), or offers to download Google's
+[Platform-Tools](https://developer.android.com/tools/releases/platform-tools)
+(about 7 MB) into `%USERPROFILE%\Parallax\platform-tools` after you agree to the
+Android SDK terms. The headset needs
+[developer mode](https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/)
+turned on; the page walks you through it.
+
+Each game's APK lands in `Apps\<Name>.apk`, and any split APKs and OBB game data in
+`Apps\<Name>_data`. Nothing on the headset changes. Parallax copies files; it doesn't
+unlock anything, so games that check your account online may not run.
+
+![Import from Quest](docs/images/launcher-import.png)
+
 ## Build on Windows
 
 Needs [Visual Studio 2022](https://visualstudio.microsoft.com/) with the "Desktop development with C++" workload (it includes CMake).
