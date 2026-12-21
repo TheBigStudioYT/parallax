@@ -98,24 +98,45 @@ void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
         // Gyro offset: learnt while the Joy-Con lies still.
         const float accLen = std::sqrt(accRaw[0] * accRaw[0] + accRaw[1] * accRaw[1] + accRaw[2] * accRaw[2]);
         // "Still" means the reading barely changes (not that it's near zero: a Joy-Con's
-        // offset can be several degrees a second, which would otherwise never be learnt).
+        // offset can be several degrees a second). A hand turning slowly and steadily
+        // looks just like an offset to the gyro, and turning about "up" can't be seen by
+        // the accelerometer, so a wrong offset makes the heading creep. So the offset is
+        // learnt only while the Joy-Con lies on something: the gyro barely jitters and the
+        // accelerometer doesn't wobble (held in a hand, both do). The looser "held still"
+        // test is used once, for a first estimate, if it hasn't been put down yet.
         bool still = std::fabs(accLen - 1.0f) < 0.06f;
+        bool table = std::fabs(accLen - 1.0f) < 0.04f;
         for (int i = 0; i < 3; ++i) {
-            still &= std::fabs(gyroRaw[i] - f.avg[i]) < 2.0f;
+            const float dev = std::fabs(gyroRaw[i] - f.avg[i]);
+            still &= dev < 2.0f;
+            table &= dev < 1.2f && std::fabs(accRaw[i] - f.accAvg[i]) < 0.015f;
             f.avg[i] += (gyroRaw[i] - f.avg[i]) * 0.05f;
+            f.accAvg[i] += (accRaw[i] - f.accAvg[i]) * 0.05f;
         }
-        if (f.biasLearnt)  // and once learnt, near the offset (no slow steady turn)
-            for (int i = 0; i < 3; ++i) still &= std::fabs(gyroRaw[i] - f.bias[i]) < 6.0f;
         f.stillTime = still ? f.stillTime + dt : 0;
-        if (f.stillTime > 0.6f) {
-            const float rate = f.biasLearnt ? 0.02f : 1.0f;  // the first time, take it at once
-            for (int i = 0; i < 3; ++i) f.bias[i] += (f.avg[i] - f.bias[i]) * rate;
-            if (!f.biasLearnt) {
+        f.tableTime = table ? f.tableTime + dt : 0;
+        if (!table) f.tableCount = 0;
+        for (int i = 0; i < 3; ++i) f.tableSum[i] = (f.tableCount ? f.tableSum[i] : 0) + (table ? gyroRaw[i] : 0);
+        if (table) ++f.tableCount;
+        if (f.tableTime > 1.0f) {
+            float mean[3], change = 0;
+            for (int i = 0; i < 3; ++i) {
+                mean[i] = f.tableSum[i] / f.tableCount;
+                change = std::max(change, std::fabs(mean[i] - f.bias[i]));
+            }
+            const float rate = f.tableLearnt ? 0.01f : 1.0f;  // the first time, take it at once
+            for (int i = 0; i < 3; ++i) f.bias[i] += (mean[i] - f.bias[i]) * rate;
+            if (!f.tableLearnt && (!f.biasLearnt || change > 0.4f)) {
                 // Until now it drifted by the offset: start the orientation again.
-                f.biasLearnt = true;
                 f.started = false;
                 ++st.epoch;
             }
+            f.biasLearnt = f.tableLearnt = true;
+        } else if (!f.biasLearnt && f.stillTime > 0.6f) {
+            for (int i = 0; i < 3; ++i) f.bias[i] = f.avg[i];
+            f.biasLearnt = true;
+            f.started = false;
+            ++st.epoch;
         }
 
         float gyroS[3], acc[3], gyro[3];

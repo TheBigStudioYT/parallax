@@ -38,7 +38,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.8.3";
+const wchar_t* kVersion = L"v0.8.4";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -816,6 +816,11 @@ void Launcher::onCommand(int id, bool rightButton) {
         saveSettings();
         break;
     }
+    case IdJoyAuto:
+        joyAuto_ = !joyAuto_;
+        vr_.setJoyAutoCenter(joyAuto_);
+        saveSettings();
+        break;
     case IdJoyRecenter:
         vr_.recenter();
         showToast(L"Recentred. Point both Joy-Cons forward when you press it.");
@@ -993,6 +998,8 @@ void Launcher::loadSettings() {
     mocap_.setSharp(mocapSharp_);
     vr_.setMocap(&mocap_);
     vr_.setJoyAim(int(GetPrivateProfileIntW(L"JoyCon", L"Aim", 20, library::settingsFile().c_str())));
+    joyAuto_ = GetPrivateProfileIntW(L"JoyCon", L"AutoCenter", 1, library::settingsFile().c_str()) != 0;
+    vr_.setJoyAutoCenter(joyAuto_);
     vr_.setJoyCons(&joycons_);
     joycons_.start();  // looks for paired Joy-Cons every few seconds
 }
@@ -1008,6 +1015,7 @@ void Launcher::saveSettings() {
     WritePrivateProfileStringW(L"Webcam", L"Camera", std::to_wstring(mocapCamera_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Webcam", L"Gain", std::to_wstring(mocapGain_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Webcam", L"Flip", mocapFlip_ ? L"1" : L"0", library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"JoyCon", L"AutoCenter", joyAuto_ ? L"1" : L"0", library::settingsFile().c_str());
     WritePrivateProfileStringW(L"JoyCon", L"Aim", std::to_wstring(vr_.joyAim()).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Webcam", L"Sharp", mocapSharp_ ? L"1" : L"0", library::settingsFile().c_str());
 }
@@ -1814,12 +1822,15 @@ void Launcher::drawVr(float x0, float w, float h) {
         text(L"Pair each one in Windows Settings > Bluetooth > Add device (hold the small button on its side "
              L"rail until the lights run). Hold them like remotes: top end (ZL/ZR) forward, buttons up. The "
              L"laser comes out of the top end: if it's off in game, tap SR (up) or SL (down) on the side rail "
-             L"until it lines up. ZL/ZR trigger, L/R grip, Capture/Home recentre. Card 2 must be on.",
+             L"until it lines up. Lay them down for a second now and then: they relearn their gyro. ZL/ZR "
+             L"trigger, L/R grip, Capture/Home recentre. Card 2 must be on.",
              rect(c5.left + 26, c5.top + 94, c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
         button(rect(c5.right - 196, c5.top + 28, c5.right - 24, c5.top + 66), L"Recenter", IdJoyRecenter, false);
         wchar_t jaim[64];
         swprintf(jaim, 64, L"Laser angle %d\u00B0", vr_.joyAim());
         button(rect(c5.right - 196, c5.top + 76, c5.right - 24, c5.top + 114), jaim, IdJoyAim, false);
+        button(rect(c5.right - 196, c5.top + 124, c5.right - 24, c5.top + 162),
+               joyAuto_ ? L"Auto-centre: on" : L"Auto-centre: off", IdJoyAuto, false);
         y += 188;
     }
 

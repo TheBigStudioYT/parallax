@@ -67,9 +67,14 @@ private:
     struct Fusion {
         float q[4] = {1, 0, 0, 0};  // body -> world
         float bias[3] = {};         // gyro offset (dps, Joy-Con axes)
-        float stillTime = 0;
-        float avg[3] = {};          // recent gyro average, to see when it's lying still
-        bool biasLearnt = false;
+        float stillTime = 0;        // held still (loose test), seconds
+        float tableTime = 0;        // lying on something (strict test), seconds
+        float avg[3] = {};          // recent gyro average (~0.1 s), to see when it's still
+        float tableSum[3] = {};     // gyro readings summed while lying still: the offset
+        int tableCount = 0;
+        float accAvg[3] = {};       // recent accelerometer average
+        bool biasLearnt = false;    // any estimate yet
+        bool tableLearnt = false;   // an estimate from lying still
         bool started = false;
         // Each gyro axis (controller frame) checks itself against the accelerometer and
         // flips if it keeps disagreeing. Start: yaw and pitch reversed relative to the

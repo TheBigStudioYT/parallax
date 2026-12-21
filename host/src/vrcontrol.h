@@ -56,6 +56,8 @@ public:
     // undo the angle SteamVR's Touch profile adds. SR raises it and SL lowers it in game.
     void setJoyAim(int deg) { joyAim_ = std::clamp(deg, kJoyAimMin, kJoyAimMax); }
     int joyAim() const { return joyAim_; }
+    // Joy-Cons: slowly ease each one's heading back to straight ahead (undoes gyro creep).
+    void setJoyAutoCenter(bool on) { joyAutoCenter_ = on; }
     static constexpr int kJoyAimMin = -60, kJoyAimMax = 90;
     // How far below your head a hand goes when you touch its zone (metres). Games like
     // Gorilla Tag hold your body up on your hands, so this is roughly how high you stand.
@@ -112,5 +114,6 @@ private:
     std::atomic<bool> recenterRequested_{false};
     std::atomic<float> mocapGain_{1.0f};
     std::atomic<int> joyAim_{20};
+    std::atomic<bool> joyAutoCenter_{true};
     std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f}, aimTilt_{0.0f}, handDrop_{0.55f};
 };

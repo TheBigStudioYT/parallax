@@ -263,6 +263,16 @@ controls loop calls SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQU
 if Windows has seen no input for 20 s, injects a zero mouse move (SendInput), which resets
 the idle timer the screen saver uses. Stops 2 minutes after the last movement.
 
+v0.8.4: "I have to recentre every minute." The offset learner accepted "held still"
+(gyro within 2 dps of its 0.1 s average, offset within 6 dps) and took 2% a sample, so a
+hand turning slowly and steadily was learnt as offset, and yaw (which the accelerometer
+can't check) crept. Now the offset is learnt only when it lies on something: gyro within
+1.2 dps of its average and the accelerometer within 15 mg of its average for 1 s; the mean
+of that stretch is the offset. The loose test is used once, for a first estimate. Plus
+Auto-centre: the heading eases back to forward at 1/25 per second (weighted by how level
+it points). Simulated 60 s with table start, hand wobble and slow 3 dps turns: old 10-15
+degrees off, new within about 1 degree.
+
 ### Phase 5: Usability (ongoing)
 
 - Launcher: add APK → check compatibility → one-click launch.

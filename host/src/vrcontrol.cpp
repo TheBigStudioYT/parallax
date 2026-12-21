@@ -492,6 +492,17 @@ void VrControl::loop() {
                     jcYaw[h] = -std::atan2(-f[0], -f[2]);  // turn its heading to straight ahead
                     jcCentered[h] = true;
                 }
+                if (joyAutoCenter_) {
+                    // Auto-centre: the gyro's heading always creeps a little (nothing can
+                    // check it), and in play you point around straight ahead, so ease the
+                    // heading back toward forward, about 1/25 of the way each second.
+                    // Quick reaches sideways barely move; holding sideways recentres slowly.
+                    const float fwd[3] = {0, 0, -1};
+                    float f[3];
+                    rotate(mul(yawQ(jcYaw[h]), raw), fwd, f);
+                    const float flat = std::sqrt(f[0] * f[0] + f[2] * f[2]);
+                    if (flat > 0.5f) jcYaw[h] -= std::atan2(-f[0], -f[2]) * flat * dt / 25.0f;
+                }
                 jcRot[h] = mul(bodyYaw, mul(yawQ(jcYaw[h]), raw));
                 // Playing? A button, the stick, or a turn of more than about 2 degrees.
                 const float dot = std::fabs(raw.w * jcLastRaw[h].w + raw.x * jcLastRaw[h].x +
