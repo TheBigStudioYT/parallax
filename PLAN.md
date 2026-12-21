@@ -164,6 +164,17 @@ adb is found locally or downloaded from Google with the person's consent.
 System apps (`com.oculus.*`, `com.meta.*`, ...) are hidden. No DRM is touched: entitlement
 checks still apply when the app runs, so Platform SDK titles stay unsupported.
 
+### Running apps, step 1 (done, v0.5.0)
+
+Clicking a Library app runs it in Google's Android Emulator (downloaded on first use:
+stable emulator + `system-images;android-32;google_apis;x86_64`, which has ARM
+translation, `ro.ndk_translation`). Parallax creates its own AVD, boots it on port
+5584, installs with `adb install`/`install-multiple` (plus OBB data) and opens the app
+by its LAUNCHER, Quest VR or OpenXR category. Its own zip/inflate and binary-manifest
+reader (`zipread.cpp`, `apkinfo.cpp`) tells VR apps, OpenXR vs VrApi and Platform SDK
+use apart. Next: our OpenXR runtime inside the image (step 3), then drawing Android
+inside the Parallax window instead of the emulator's.
+
 ### Phase 5: Usability (ongoing)
 
 - Launcher: add APK → check compatibility → one-click launch.

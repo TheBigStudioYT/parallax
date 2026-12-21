@@ -36,7 +36,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.4.0";
+const wchar_t* kVersion = L"v0.5.0";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -326,6 +326,10 @@ bool Launcher::animating() const {
         std::lock_guard<std::mutex> lock(impMutex_);
         if (imp_.state == ImpDownloading || imp_.state == ImpImporting) return true;
     }
+    if (page_ == PagePlay) {
+        std::lock_guard<std::mutex> lock(impMutex_);
+        if (busy_) return true;
+    }
     return roomVisible() && (std::fabs(lookX_ - lookTargetX_) > 0.0005f || std::fabs(lookY_ - lookTargetY_) > 0.0005f);
 }
 
@@ -412,6 +416,7 @@ void Launcher::paint() {
     if (page_ == PageLibrary) drawLibrary(x0, contentW, h);
     else if (page_ == PageStore) drawStore(x0, contentW, h);
     else if (page_ == PageImport) drawImport(x0, contentW, h);
+    else if (page_ == PagePlay) drawPlay(x0, contentW, h);
     else drawSettings(x0, contentW, h);
     target_->PopAxisAlignedClip();
 
@@ -444,7 +449,7 @@ void Launcher::drawSidebar(float h) {
     float y = 96;
     for (const auto& item : items) {
         D2D1_RECT_F r = rect(12, y, kSidebarW - 12, y + 44);
-        bool selected = page_ == item.page || (page_ == PageImport && item.page == PageLibrary);
+        bool selected = page_ == item.page || ((page_ == PageImport || page_ == PagePlay) && item.page == PageLibrary);
         if (selected) fill(r, kPanel, 10);
         else if (hover_ == item.id) fill(r, kPanel, 10, 0.6f);
         if (selected) fill(rect(r.left + 14, r.top + 17, r.left + 24, r.top + 27), kTeal, 5);
@@ -537,7 +542,7 @@ void Launcher::drawLibrary(float x0, float w, float h) {
     if (apps_.empty()) {
         text(L"No apps yet. Add an APK you own (click Add APK, or drag the file onto this window), "
              L"or copy games from your headset with Import from Quest. "
-             L"Running apps comes in a later version; for now Parallax keeps your library.",
+             L"Click a game to run it in Android.",
              rect(x0, top + bottom + 4, x0 + std::min(w, 560.0f), top + bottom + 60), fSmallWrap_, kMuted);
         bottom += 70;
     }
@@ -599,7 +604,7 @@ void Launcher::drawSettings(float x0, float w, float h) {
          L"Keyboard and mouse"},
         {IdSetFolder, L"Apps folder", library::appsFolder(), L"Open folder"},
         {IdSetAbout, L"About",
-         std::wstring(L"Parallax ") + kVersion + L". Running apps isn't built yet.",
+         std::wstring(L"Parallax ") + kVersion + L". Apps run in Android; VR apps need the VR layer (coming next).",
          L"Source on GitHub"},
     };
 
@@ -691,7 +696,7 @@ void Launcher::onCommand(int id, bool rightButton) {
                 refreshLibrary();
             }
         } else {
-            showToast(L"Running apps comes in a later version. Right-click to remove.");
+            startPlay(index);
         }
         return;
     }
@@ -733,6 +738,20 @@ void Launcher::onCommand(int id, bool rightButton) {
     case IdImportHelp:
         ShellExecuteW(hwnd_, L"open", kDevModeHelpUrl, nullptr, nullptr, SW_SHOWNORMAL);
         break;
+    case IdPlayBack:
+        page_ = PageLibrary;
+        scroll_ = 0;
+        break;
+    case IdPlayStop:
+        runWorker(&Launcher::jobStop, 0);
+        break;
+    case IdPlayAction: {
+        PlayStatus st = playSnapshot();
+        if (st.busy) break;
+        if (st.state == PlayNeedSetup) startSetup();
+        else runWorker(&Launcher::jobPlay, 0);  // try again / open again
+        break;
+    }
     case IdImportAction: {
         ImportStatus st = importSnapshot();
         if (st.busy) break;
@@ -856,21 +875,42 @@ void Launcher::setImport(const std::function<void(ImportStatus&)>& change) {
 
 Launcher::ImportStatus Launcher::importSnapshot() {
     std::lock_guard<std::mutex> lock(impMutex_);
-    return imp_;
+    ImportStatus copy = imp_;
+    copy.busy = busy_;
+    return copy;
+}
+
+void Launcher::setPlay(const std::function<void(PlayStatus&)>& change) {
+    {
+        std::lock_guard<std::mutex> lock(impMutex_);
+        change(play_);
+    }
+    PostMessageW(hwnd_, kWorkerMessage, 0, 0);
+}
+
+Launcher::PlayStatus Launcher::playSnapshot() {
+    std::lock_guard<std::mutex> lock(impMutex_);
+    PlayStatus copy = play_;
+    copy.busy = busy_;
+    return copy;
 }
 
 void Launcher::runWorker(void (Launcher::*job)(size_t), size_t arg) {
     {
         std::lock_guard<std::mutex> lock(impMutex_);
-        if (imp_.busy) return;
-        imp_.busy = true;
+        if (busy_) return;
+        busy_ = true;
     }
     if (worker_.joinable()) worker_.join();  // the last job has finished (busy was false)
     worker_ = std::thread([this, job, arg] {
         HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         (this->*job)(arg);
         if (SUCCEEDED(co)) CoUninitialize();
-        setImport([](ImportStatus& s) { s.busy = false; });
+        {
+            std::lock_guard<std::mutex> lock(impMutex_);
+            busy_ = false;
+        }
+        PostMessageW(hwnd_, kWorkerMessage, 0, 0);
     });
 }
 
@@ -1156,5 +1196,240 @@ void Launcher::drawImport(float x0, float w, float h) {
          L"anything. Games that check your Meta account online may not run.",
          rect(note.left + 16, note.top, note.right - 16, note.bottom), fSmallWrap_, kMuted);
     y += 48;
+    maxScroll_ = std::max(0.0f, y + kPad - h);
+}
+
+// ---------------------------------------------------------------------------
+// Playing an app
+//
+// Step 1 of running Quest apps: the app runs in Google's Android Emulator, in its own
+// window. Parallax sets Android up, starts it, installs the app and opens it.
+
+void Launcher::startPlay(size_t index) {
+    if (index >= apps_.size()) return;
+    PlayStatus st = playSnapshot();
+    page_ = PagePlay;
+    scroll_ = 0;
+    if (st.busy) {
+        if (st.app.path != apps_[index].path) showToast(L"Wait for " + st.app.name + L" to finish first.");
+        return;
+    }
+    const ApkEntry app = apps_[index];
+    setPlay([&](PlayStatus& s) {
+        if (s.app.path != app.path) s.haveInfo = false;
+        s.app = app;
+        s.state = PlayChecking;
+        s.message.clear();
+        s.progress = -1;
+    });
+    runWorker(&Launcher::jobPlay, 0);
+}
+
+void Launcher::startSetup() {
+    PlayStatus st = playSnapshot();
+    std::wstring size = st.plan.bytes ? formatSize(st.plan.bytes) : L"about 1.5 GB";
+    std::wstring q =
+        L"To run apps, Parallax needs Google's official Android Emulator and an Android system to run in it.\n\n"
+        L"It will download " + st.plan.androidVersion + L" and the emulator from dl.google.com (" + size +
+        L") into your Parallax folder, and use about 8 GB more disk space as apps are installed. "
+        L"By downloading, you agree to the Android SDK terms:\n";
+    q += kToolsTermsUrl;
+    q += L"\n\nDownload now?";
+    if (MessageBoxW(hwnd_, q.c_str(), L"Parallax", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    runWorker(&Launcher::jobSetup, 0);
+}
+
+void Launcher::jobSetup(size_t) {
+    setPlay([](PlayStatus& s) { s.state = PlaySettingUp; s.progress = -1; s.message.clear(); });
+    std::wstring error;
+    bool ok = droid::setUp(
+        [this](float p, const std::wstring& m) { setPlay([&](PlayStatus& s) { s.progress = p; s.message = m; }); },
+        error);
+    if (!ok) {
+        setPlay([&](PlayStatus& s) { s.state = PlayError; s.message = error; });
+        return;
+    }
+    jobPlay(0);
+}
+
+void Launcher::jobPlay(size_t) {
+    const ApkEntry app = playSnapshot().app;
+    auto progress = [this](float p, const std::wstring& m) {
+        setPlay([&](PlayStatus& s) { s.progress = p; s.message = m; });
+    };
+    auto fail = [this](const std::wstring& error) {
+        setPlay([&](PlayStatus& s) { s.state = PlayError; s.message = error; });
+    };
+
+    // Read the APK first, so the page can say what kind of app it is.
+    ApkInfo info;
+    std::wstring error;
+    if (!apk::inspect(app.path, info, error)) return fail(error);
+    setPlay([&](PlayStatus& s) { s.info = info; s.haveInfo = true; });
+
+    if (!droid::isSetUp()) {
+        setPlay([](PlayStatus& s) { s.state = PlayChecking; s.message = L"Checking what Android needs..."; });
+        droid::SetupPlan plan;
+        if (!droid::planSetup(plan, error)) return fail(error);
+        setPlay([&](PlayStatus& s) { s.state = PlayNeedSetup; s.plan = plan; s.message.clear(); });
+        return;
+    }
+
+    setPlay([](PlayStatus& s) { s.state = PlayStarting; s.progress = -1; });
+    if (!droid::start(progress, error)) return fail(error);
+
+    setPlay([](PlayStatus& s) { s.state = PlayInstalling; s.progress = -1; });
+    if (!droid::installApp(app, info, progress, error)) return fail(error);
+
+    setPlay([](PlayStatus& s) { s.state = PlayLaunching; s.message = L"Opening..."; });
+    if (!droid::launch(info, error)) return fail(error);
+    setPlay([](PlayStatus& s) { s.state = PlayRunning; s.message.clear(); });
+}
+
+void Launcher::jobStop(size_t) {
+    droid::stop();
+    setPlay([](PlayStatus& s) { s.state = PlayChecking; s.message = L"Android is shutting down."; });
+    Sleep(1500);
+    setPlay([](PlayStatus& s) { s.state = PlayStopped; s.message.clear(); });
+}
+
+void Launcher::drawPlay(float x0, float w, float h) {
+    const PlayStatus st = playSnapshot();
+    const float top = -scroll_;
+    const std::wstring& name = st.app.name;
+
+    D2D1_RECT_F back = rect(x0, top + 30, x0 + 110, top + 62);
+    fill(back, hover_ == IdPlayBack ? kPanelHover : kPanel, 16);
+    text(L"\u2039 Library", back, fBodyCenter_, kInk);
+    addHit(back, IdPlayBack);
+    text(name, rect(x0 + 128, top + 22, x0 + w - 140, top + 70), fTitle_, kInk);
+    text(clockText(), rect(x0 + w - 140, top + 28, x0 + w, top + 76), fBodyRight_, kMuted);
+
+    // What kind of app this is.
+    std::wstring kind = st.state == PlayError ? L"Not a readable APK" : L"Reading the app...";
+    if (st.haveInfo) {
+        const ApkInfo& i = st.info;
+        kind = i.vr ? (i.openxr ? L"Quest VR app (OpenXR)" : i.vrapi ? L"Quest VR app (Meta VrApi)" : L"VR app")
+                    : L"Flat Android app";
+        kind += L"  \u00B7  " + i.package;
+        if (!i.versionName.empty()) kind += L"  \u00B7  version " + i.versionName;
+    }
+    text(kind, rect(x0, top + 76, x0 + w, top + 108), fBody_, kMuted);
+
+    // Status card.
+    D2D1_RECT_F card = rect(x0, top + kGridTop - 16, x0 + w, top + kGridTop + 120);
+    UINT32 accent = kTeal;
+    std::wstring heading, body = st.message, action;
+    bool showBar = false, showStop = false;
+    switch (st.state) {
+    case PlayChecking:
+        heading = L"Getting ready...";
+        break;
+    case PlayNeedSetup:
+        heading = L"One-time setup: Android";
+        body = L"Apps run inside Google's official Android Emulator. Parallax downloads it once (" +
+               (st.plan.bytes ? formatSize(st.plan.bytes) : std::wstring(L"about 1.5 GB")) + L", " +
+               st.plan.androidVersion + L").";
+        action = L"Set up Android";
+        break;
+    case PlaySettingUp:
+        heading = L"Setting up Android";
+        showBar = true;
+        break;
+    case PlayStarting:
+        heading = L"Starting Android";
+        showBar = true;
+        break;
+    case PlayInstalling:
+        heading = L"Installing " + name;
+        showBar = true;
+        break;
+    case PlayLaunching:
+        heading = L"Opening " + name;
+        showBar = true;
+        break;
+    case PlayRunning:
+        heading = name + L" is running";
+        body = L"It's open in the Android Emulator window. Use the mouse there to tap and the keyboard to type.";
+        action = L"Open again";
+        showStop = true;
+        break;
+    case PlayStopped:
+        heading = L"Android stopped";
+        body = L"The emulator is shutting down. Run the app again any time.";
+        action = L"Run again";
+        break;
+    case PlayError:
+        heading = L"Couldn't run " + name;
+        action = L"Try again";
+        accent = kCoral;
+        break;
+    }
+    const float textRight = card.right - (action.empty() ? 24 : 200);
+    // Errors can be long (they include the emulator's own words): grow the card to fit.
+    float bodyBottom = card.top + 100;
+    if (st.state == PlayError) {
+        IDWriteTextLayout* layout = nullptr;
+        if (SUCCEEDED(dwrite_->CreateTextLayout(body.c_str(), UINT32(body.size()), fSmallWrap_,
+                                                textRight - card.left - 28, 1000, &layout))) {
+            DWRITE_TEXT_METRICS m;
+            layout->GetMetrics(&m);
+            bodyBottom = std::max(bodyBottom, card.top + 60 + m.height);
+            layout->Release();
+        }
+        card.bottom = std::max(card.bottom, bodyBottom + 20);
+    }
+    fill(card, kPanel, 14);
+    fill(rect(card.left, card.top + 18, card.left + 5, card.bottom - 18), accent, 2);
+    text(heading, rect(card.left + 28, card.top + 20, textRight, card.top + 52), fHeading_, kInk);
+    text(body, rect(card.left + 28, card.top + 56, textRight, bodyBottom), fSmallWrap_, kMuted);
+    if (!action.empty()) {
+        D2D1_RECT_F b = rect(card.right - 180, card.top + 26, card.right - 24, card.top + 64);
+        bool hot = hover_ == IdPlayAction && !st.busy;
+        fill(b, hot ? kTeal : kBg, 19);
+        text(action, b, fBodyCenter_, hot ? kBg : kInk);
+        if (!st.busy) addHit(b, IdPlayAction);
+    }
+    if (showStop && !st.busy) {
+        D2D1_RECT_F b = rect(card.right - 180, card.top + 72, card.right - 24, card.top + 106);
+        fill(b, hover_ == IdPlayStop ? kPanelHover : kBg, 17);
+        text(L"Stop Android", b, fBodyCenter_, kMuted);
+        addHit(b, IdPlayStop);
+    }
+    if (showBar) {
+        D2D1_RECT_F bar = rect(card.left + 28, card.bottom - 26, card.right - 28, card.bottom - 18);
+        fill(bar, kBg, 4);
+        if (st.progress < 0) {
+            float t = float(GetTickCount64() % 1600) / 1600.0f;
+            float bw = (bar.right - bar.left) * 0.25f;
+            float bx = bar.left + (bar.right - bar.left - bw) * t;
+            fill(rect(bx, bar.top, bx + bw, bar.bottom), accent, 4);
+        } else {
+            fill(rect(bar.left, bar.top, bar.left + (bar.right - bar.left) * st.progress, bar.bottom), accent, 4);
+        }
+    }
+
+    // What to expect, for this kind of app.
+    float y = card.bottom - top + 24;
+    std::vector<std::wstring> notes;
+    if (st.haveInfo && st.info.vr) {
+        notes.push_back(L"This is a VR app. Parallax's VR layer (the next step) isn't built yet, so for now it will "
+                        L"most likely show a black screen or close straight away. That's expected: this step checks "
+                        L"that it installs and starts.");
+    }
+    if (st.haveInfo && st.info.platformSdk) {
+        notes.push_back(L"This app uses Meta's account check (Platform SDK). It will probably refuse to run outside "
+                        L"a real Quest, even later.");
+    }
+    if (st.haveInfo && !st.info.vr) {
+        notes.push_back(L"Flat Android apps should run normally in the emulator window.");
+    }
+    notes.push_back(L"Android runs in its own window for now. Later it will run inside Parallax.");
+    for (const auto& note : notes) {
+        D2D1_RECT_F r = rect(x0, top + y, x0 + std::min(w, 760.0f), top + y + 62);
+        fill(r, kPanel, 12);
+        text(note, rect(r.left + 18, r.top + 8, r.right - 18, r.bottom - 8), fSmallWrap_, kMuted);
+        y += 72;
+    }
     maxScroll_ = std::max(0.0f, y + kPad - h);
 }

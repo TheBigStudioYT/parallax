@@ -2,11 +2,28 @@
 
 Run standalone Quest apps on a Windows PC (working name). See [PLAN.md](PLAN.md).
 
-**Download:** get `parallax-host.exe` from the [latest release](https://github.com/TheBigStudioYT/parallax/releases/latest). Right now it opens the launcher: an app library for your APKs, a Store page with links to the official stores, and a settings page, over a 3D sunset room. Running apps isn't built yet.
+**Download:** get `parallax-host.exe` from the [latest release](https://github.com/TheBigStudioYT/parallax/releases/latest). Right now it opens the launcher: an app library for your APKs, a Store page with links to the official stores, and a settings page, over a 3D sunset room. Click an app to run it in Android (step 1 of running Quest apps; VR apps need the VR layer, which comes next).
 
 ![Parallax launcher](docs/images/launcher-library.png)
 
 Your APKs are kept in `%USERPROFILE%\Parallax\Apps` and settings in `%USERPROFILE%\Parallax\settings.ini`.
+
+## Running apps (step 1)
+
+Click an app in the Library and Parallax runs it in **Google's official Android
+Emulator**, in its own window. The first time, it asks to download the emulator and
+an Android 12L system image from dl.google.com (about 2 GB, after you agree to the
+Android SDK terms) into `%USERPROFILE%\Parallax\android-sdk`. That image includes
+Google's ARM translation, so it can run the 64-bit ARM code that Quest apps contain.
+
+Needs: Windows 10/11 with **Windows Hypervisor Platform** turned on (Turn Windows
+features on or off) and virtualization enabled in the BIOS, plus 16 GB of RAM
+recommended.
+
+What works now: flat Android apps run normally. Quest VR apps install and start,
+but show nothing yet: drawing them needs Parallax's OpenXR layer, the next step.
+The page also says when an app uses Meta's Platform SDK (account checks), which
+will likely never run outside a real Quest.
 
 ## Import from Quest
 

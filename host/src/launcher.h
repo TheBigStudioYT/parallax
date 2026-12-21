@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "android.h"
+#include "apkinfo.h"
 #include "library.h"
 #include "quest.h"
 #include "scene.h"
@@ -44,12 +46,13 @@ public:
     void invalidateFromWorker();
 
 private:
-    enum Page { PageLibrary, PageStore, PageSettings, PageImport };
+    enum Page { PageLibrary, PageStore, PageSettings, PageImport, PagePlay };
     enum Id {
         IdNone = 0,
         IdNavLibrary, IdNavStore, IdNavSettings, IdOpenFolder, IdAddApk,
         IdSetPassthrough, IdSetRoom, IdSetControls, IdSetFolder, IdSetAbout,
         IdImportTile, IdImportAction, IdImportRefresh, IdImportHelp,
+        IdPlayAction, IdPlayStop, IdPlayBack,
         IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
         IdApp = 1000,  // IdApp + index into apps_
@@ -84,6 +87,30 @@ private:
         bool busy = false;
         bool libraryChanged = false;  // an import finished: rescan the apps folder
     };
+    // Playing an app in Android (step 1: Google's emulator in its own window).
+    enum PlayState {
+        PlayChecking, PlayNeedSetup, PlaySettingUp, PlayStarting, PlayInstalling, PlayLaunching, PlayRunning,
+        PlayStopped, PlayError,
+    };
+    struct PlayStatus {
+        PlayState state = PlayChecking;
+        ApkEntry app{};
+        ApkInfo info;
+        bool haveInfo = false;
+        droid::SetupPlan plan;
+        float progress = -1;
+        std::wstring message;
+        bool busy = false;
+    };
+    void drawPlay(float x0, float w, float h);
+    void startPlay(size_t index);
+    void startSetup();
+    void jobPlay(size_t);
+    void jobSetup(size_t);
+    void jobStop(size_t);
+    void setPlay(const std::function<void(PlayStatus&)>& change);
+    PlayStatus playSnapshot();
+
     void openImport();
     void startImportCheck();
     void startToolsDownload();
@@ -169,6 +196,8 @@ private:
 
     mutable std::mutex impMutex_;
     ImportStatus imp_;
+    PlayStatus play_;
+    bool busy_ = false;  // the worker thread is running a job (one at a time)
     std::thread worker_;
     ULONGLONG lastDevicePoll_ = 0;
 };
