@@ -191,6 +191,12 @@ rate). With a 1280x720 window SteamVR showed "Headset Error -202" (compositor no
 fullscreen) and never readied the headset. The launcher compares the installed DLL with
 the one it carries and offers "Update driver" when they differ.
 
+v0.6.7: laptops with two graphics chips. The main screen is wired to the built-in
+chip, so a game could start on Intel while SteamVR's compositor ran on the NVIDIA card;
+every frame was refused (VRCompositorError 102, TextureIsOnWrongDevice) and the game
+sat on its loading screen. The driver now sets Prop_GraphicsAdapterLuid_Uint64 to the
+hardware adapter with the most dedicated video memory, so SteamVR and games both use it.
+
 ### Later: webcam hand tracking for the virtual headset
 
 Track both hands with a regular webcam so they move the controllers directly, with

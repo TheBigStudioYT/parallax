@@ -8,6 +8,7 @@
 // bindings for it.
 
 #include <windows.h>
+#include <dxgi.h>
 
 #include <atomic>
 #include <cmath>
@@ -128,6 +129,29 @@ DistortionCoordinates_t* msvcComputeDistortion(IVRDisplayComponent* self, Distor
 
 // --- the headset ---------------------------------------------------------------
 
+// Laptops have two graphics chips. The main screen is wired to the built-in one,
+// so without help SteamVR and games can end up on different chips (the game's
+// frames are then rejected and it freezes on the loading screen). Point everyone
+// at the strongest chip: the hardware adapter with the most dedicated video memory.
+static uint64_t strongestAdapterLuid() {
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory)))) return 0;
+    uint64_t best = 0;
+    SIZE_T bestMem = 0;
+    IDXGIAdapter1* a = nullptr;
+    for (UINT i = 0; factory->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; ++i) {
+        DXGI_ADAPTER_DESC1 d{};
+        if (SUCCEEDED(a->GetDesc1(&d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && d.VendorId != 0x1414 &&
+            d.DedicatedVideoMemory > bestMem) {
+            bestMem = d.DedicatedVideoMemory;
+            best = (uint64_t(uint32_t(d.AdapterLuid.HighPart)) << 32) | d.AdapterLuid.LowPart;
+        }
+        a->Release();
+    }
+    factory->Release();
+    return best;
+}
+
 class Headset : public ITrackedDeviceServerDriver, public IVRDisplayComponent {
 public:
     Headset() {
@@ -160,6 +184,8 @@ public:
         VRProperties()->SetBoolProperty(c, Prop_IsOnDesktop_Bool, true);
         VRProperties()->SetBoolProperty(c, Prop_DisplayDebugMode_Bool, true);
         VRProperties()->SetUint64Property(c, Prop_CurrentUniverseId_Uint64, 0x50524C58);
+        if (uint64_t luid = strongestAdapterLuid())
+            VRProperties()->SetUint64Property(c, Prop_GraphicsAdapterLuid_Uint64, luid);
         return VRInitError_None;
     }
     void Deactivate() override { id_ = k_unTrackedDeviceIndexInvalid; }
