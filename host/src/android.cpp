@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include "proc.h"
@@ -306,11 +307,59 @@ bool createAvd(int api, std::wstring& error) {
 
 std::mutex gProcMutex;
 HANDLE gEmulator = nullptr;  // the emulator process Parallax started, if any
+HANDLE gJob = nullptr;       // holds the emulator and the Android VM it starts
+std::wstring gStuckLine;     // set when the emulator prints the same line over and over
 
 void setSdkEnvironment() {
     SetEnvironmentVariableW(L"ANDROID_SDK_ROOT", sdkFolder().c_str());
     SetEnvironmentVariableW(L"ANDROID_HOME", sdkFolder().c_str());
     SetEnvironmentVariableW(L"ANDROID_AVD_HOME", avdFolder().c_str());
+    // The emulator keeps its settings in %USERPROFILE%\.android, which normally comes with
+    // Android Studio. Without it, the emulator retries forever and never starts Android.
+    CreateDirectoryW((env(L"USERPROFILE") + L"\\.android").c_str(), nullptr);
+}
+
+// Copies the emulator's output into emulator.log, at most kLogCap bytes (it can print
+// the same error millions of times), and notices when it's stuck repeating one line.
+constexpr unsigned long long kLogCap = 4ull << 20;
+void pumpLog(HANDLE pipe) {
+    FILE* f = _wfopen(logFile().c_str(), L"wb");
+    unsigned long long written = 0;
+    std::string pending, last;
+    unsigned repeats = 0;
+    char buf[8192];
+    DWORD got = 0;
+    while (ReadFile(pipe, buf, sizeof(buf), &got, nullptr) && got > 0) {
+        if (f && written < kLogCap) {
+            size_t n = size_t(std::min<unsigned long long>(got, kLogCap - written));
+            fwrite(buf, 1, n, f);
+            fflush(f);
+            written += n;
+            if (written >= kLogCap) {
+                fputs("\n[Parallax: log cut off here]\n", f);
+                fflush(f);
+            }
+        }
+        pending.append(buf, got);
+        size_t nl;
+        while ((nl = pending.find('\n')) != std::string::npos) {
+            std::string line = pending.substr(0, nl);
+            pending.erase(0, nl + 1);
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            if (line.empty()) continue;
+            repeats = line == last ? repeats + 1 : 0;
+            last = line;
+            if (repeats == 500) {
+                std::lock_guard<std::mutex> lock(gProcMutex);
+                std::wstring w = trim(widen(line)), squeezed;
+                for (wchar_t c : w)
+                    if (!(c == L' ' && !squeezed.empty() && squeezed.back() == L' ')) squeezed += c;
+                gStuckLine = squeezed;
+            }
+        }
+    }
+    if (f) fclose(f);
+    CloseHandle(pipe);
 }
 
 bool emulatorAlive() {
@@ -462,28 +511,44 @@ bool start(const Progress& progress, std::wstring& error) {
         progress(-1, L"Starting Android...");
         setSdkEnvironment();
         SECURITY_ATTRIBUTES sa = {sizeof(sa), nullptr, TRUE};
-        HANDLE log = CreateFileW(logFile().c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS,
-                                 FILE_ATTRIBUTE_NORMAL, nullptr);
+        HANDLE readPipe = nullptr, writePipe = nullptr;
+        if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) {
+            error = L"Couldn't start the Android Emulator.";
+            return false;
+        }
+        SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+        {
+            std::lock_guard<std::mutex> lock(gProcMutex);
+            gStuckLine.clear();
+        }
         STARTUPINFOW si = {};
         si.cb = sizeof(si);
         si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdOutput = log;
-        si.hStdError = log;
+        si.hStdOutput = writePipe;
+        si.hStdError = writePipe;
         PROCESS_INFORMATION pi = {};
         std::wstring cmd = quote(emulatorExe()) + L" -avd " + kAvdName + L" -port " + kPort +
                            L" -no-boot-anim -gpu auto -netdelay none -netspeed full";
         std::wstring dir = sdkFolder() + L"\\emulator";
-        BOOL ok = CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, dir.c_str(),
-                                 &si, &pi);
-        if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
+        BOOL ok = CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
+                                 nullptr, dir.c_str(), &si, &pi);
+        CloseHandle(writePipe);
         if (!ok) {
+            CloseHandle(readPipe);
             error = L"Couldn't start the Android Emulator.";
             return false;
         }
+        // A job object, so Parallax can stop the emulator together with the VM it starts.
+        HANDLE job = CreateJobObjectW(nullptr, nullptr);
+        if (job) AssignProcessToJobObject(job, pi.hProcess);
+        ResumeThread(pi.hThread);
         CloseHandle(pi.hThread);
+        std::thread(pumpLog, readPipe).detach();
         std::lock_guard<std::mutex> lock(gProcMutex);
         if (gEmulator) CloseHandle(gEmulator);
+        if (gJob) CloseHandle(gJob);
         gEmulator = pi.hProcess;
+        gJob = job;
     }
 
     // The first boot sets Android up and can take several minutes; later starts are quick.
@@ -491,6 +556,19 @@ bool start(const Progress& progress, std::wstring& error) {
     while (GetTickCount64() - begin < 10 * 60 * 1000) {
         if (!emulatorAlive() && !isRunning()) {
             error = L"The Android Emulator closed while starting.\n\n" + lastLines(readText(logFile()), 5);
+            return false;
+        }
+        std::wstring stuck;
+        {
+            std::lock_guard<std::mutex> lock(gProcMutex);
+            stuck = gStuckLine;
+            if (!stuck.empty()) {
+                if (gJob) TerminateJobObject(gJob, 1);
+                else if (gEmulator) TerminateProcess(gEmulator, 1);
+            }
+        }
+        if (!stuck.empty()) {
+            error = L"The Android Emulator got stuck repeating this error, so Parallax stopped it:\n\n" + stuck;
             return false;
         }
         unsigned secs = unsigned((GetTickCount64() - begin) / 1000);
