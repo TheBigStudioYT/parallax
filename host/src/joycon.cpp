@@ -119,9 +119,10 @@ void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
         }
 
         float gyroS[3], acc[3], gyro[3];
-        for (int i = 0; i < 3; ++i) gyroS[i] = (gyroRaw[i] - f.bias[i]) * kDegToRad * f.gyroSign;
+        for (int i = 0; i < 3; ++i) gyroS[i] = (gyroRaw[i] - f.bias[i]) * kDegToRad;
         toController(side, accRaw, acc);
         toController(side, gyroS, gyro);
+        for (int i = 0; i < 3; ++i) gyro[i] *= f.gyroSign[i];
         if (accLen < 0.2f) continue;
         float up[3] = {acc[0] / accLen, acc[1] / accLen, acc[2] / accLen};  // at rest it reads "up"
 
@@ -140,18 +141,28 @@ void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
             continue;
         }
 
-        // Check the gyro's direction against the accelerometer: turning should move "up"
-        // the way the gyro predicts (d up / dt = -w x up). If it keeps disagreeing, flip it.
-        float pred[3];
-        cross(gyro, up, pred);  // how fast the gyro says "up" tilts
-        const float predLen = std::sqrt(pred[0] * pred[0] + pred[1] * pred[1] + pred[2] * pred[2]);
-        if (predLen > 1.0f && std::fabs(accLen - 1.0f) < 0.15f) {
+        // Check each gyro axis against the accelerometer: turning about it should move "up"
+        // the way the gyro predicts (d up / dt = -w x up). Only an axis that clearly
+        // dominates the turn votes; one that keeps disagreeing is flipped. (Turning about
+        // the axis that points up can't be checked: that one is checked once it's tilted.)
+        if (std::fabs(accLen - 1.0f) < 0.15f) {
             const float meas[3] = {up[0] - f.lastUp[0], up[1] - f.lastUp[1], up[2] - f.lastUp[2]};
-            const float dot = -(pred[0] * meas[0] + pred[1] * meas[1] + pred[2] * meas[2]);
-            f.signVotes = std::clamp(f.signVotes + (dot > 0 ? 1.0f : -1.0f), -300.0f, 300.0f);
-            if (f.signVotes < -60) {
-                f.gyroSign = -f.gyroSign;
-                f.signVotes = 0;
+            float part[3][3], len[3], total = 0;
+            for (int i = 0; i < 3; ++i) {
+                float w[3] = {0, 0, 0};
+                w[i] = gyro[i];
+                cross(w, up, part[i]);
+                len[i] = std::sqrt(part[i][0] * part[i][0] + part[i][1] * part[i][1] + part[i][2] * part[i][2]);
+                total += len[i];
+            }
+            for (int i = 0; i < 3; ++i) {
+                if (len[i] < 0.6f || len[i] < 0.65f * total) continue;
+                const float dot = -(part[i][0] * meas[0] + part[i][1] * meas[1] + part[i][2] * meas[2]);
+                f.signVotes[i] = std::clamp(f.signVotes[i] + (dot > 0 ? 1.0f : -1.0f), -200.0f, 200.0f);
+                if (f.signVotes[i] < -40) {
+                    f.gyroSign[i] = -f.gyroSign[i];
+                    f.signVotes[i] = 0;
+                }
             }
         }
         std::memcpy(f.lastUp, up, sizeof(up));

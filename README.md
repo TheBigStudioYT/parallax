@@ -78,6 +78,11 @@ the small sync button on its rail until the lights run); Parallax finds them by 
   tap, or click **Laser angle** in card 5 (saved).
 - Put each Joy-Con down for a second after it connects: it learns its gyro offset, then
   recentres. Without that the hands slowly turn.
+- Each Joy-Con checks its own turning directions against gravity. If one ever turns the
+  wrong way, tilt and twist it up, down and sideways for a few seconds, then press
+  Capture / Home.
+- Extract the zip first: run from inside the zip and Windows copies only the exe, without
+  `onnxruntime.dll`.
 - Connected Joy-Cons take over from webcam hands and the touchpad. Space still jumps.
 - If Steam is open, its Switch controller support can fight over the Joy-Cons: turn off
   Steam Input for Switch controllers if they act up.

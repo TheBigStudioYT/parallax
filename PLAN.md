@@ -248,6 +248,15 @@ kept turning. Now "still" means a steady reading (within 2 dps of its recent ave
 recentres. Joy-Con lasers get their own angle (default 20 degrees, SR/SL nudge 5 degrees in
 game, saved as [JoyCon] Aim) to line the laser up with the top end.
 
+v0.8.2: next report: "I move it left, it goes right" (yaw reversed). Open-source drivers
+disagree on the gyro's signs relative to the accelerometer (JoyShockLibrary: same axes;
+BetterJoy: Y and Z reversed), and the old whole-gyro sign check can't see a single reversed
+axis. Now each gyro axis checks itself: when turning about one axis clearly dominates, its
+predicted change of "up" (-w x up) is compared with the accelerometer's; 40 net
+disagreements flip that axis. Starts with yaw and pitch reversed (BetterJoy's layout, fits
+the report). Yaw is only checkable while the Joy-Con is tilted. Simulated with all four
+sign layouts and a 3-4 dps offset: the three plausible ones end on the true direction.
+
 ### Phase 5: Usability (ongoing)
 
 - Launcher: add APK → check compatibility → one-click launch.

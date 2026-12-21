@@ -71,8 +71,11 @@ private:
         float avg[3] = {};          // recent gyro average, to see when it's lying still
         bool biasLearnt = false;
         bool started = false;
-        float gyroSign = 1;         // set to -1 if the gyro turns out to spin the other way
-        float signVotes = 0;
+        // Each gyro axis (controller frame) checks itself against the accelerometer and
+        // flips if it keeps disagreeing. Start: yaw and pitch reversed relative to the
+        // accelerometer axes (the first real test turned left when you turned right).
+        float gyroSign[3] = {-1, -1, 1};
+        float signVotes[3] = {};
         float lastUp[3] = {};
     } fusion_[2];
 
