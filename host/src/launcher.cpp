@@ -38,7 +38,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.7.1";
+const wchar_t* kVersion = L"v0.7.2";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -807,6 +807,12 @@ void Launcher::onCommand(int id, bool rightButton) {
         mocap_.setFlip(mocapFlip_);
         saveSettings();
         break;
+    case IdCamSharp:
+        mocapSharp_ = !mocapSharp_;
+        mocap_.setSharp(mocapSharp_);
+        if (mocap_.running()) mocap_.start(mocapCamera_);  // exposure is set when the camera starts
+        saveSettings();
+        break;
     case IdCamGain:
         mocapGain_ = (mocapGain_ + 1) % kMocapGainCount;
         vr_.setMocapGain(kMocapGains[mocapGain_]);
@@ -970,6 +976,8 @@ void Launcher::loadSettings() {
     vr_.setMocapGain(kMocapGains[mocapGain_]);
     mocapFlip_ = GetPrivateProfileIntW(L"Webcam", L"Flip", 0, library::settingsFile().c_str()) != 0;
     mocap_.setFlip(mocapFlip_);
+    mocapSharp_ = GetPrivateProfileIntW(L"Webcam", L"Sharp", 0, library::settingsFile().c_str()) != 0;
+    mocap_.setSharp(mocapSharp_);
     vr_.setMocap(&mocap_);
 }
 
@@ -984,6 +992,7 @@ void Launcher::saveSettings() {
     WritePrivateProfileStringW(L"Webcam", L"Camera", std::to_wstring(mocapCamera_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Webcam", L"Gain", std::to_wstring(mocapGain_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Webcam", L"Flip", mocapFlip_ ? L"1" : L"0", library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"Webcam", L"Sharp", mocapSharp_ ? L"1" : L"0", library::settingsFile().c_str());
 }
 
 // ---------------------------------------------------------------------------
@@ -1684,7 +1693,8 @@ void Launcher::drawVr(float x0, float w, float h) {
     // 4. Webcam hands.
     {
         const float camW = std::min(320.0f, w * 0.45f), camH = camW * 0.75f;
-        D2D1_RECT_F c4 = rect(x0, top + y, x0 + w, top + y + camH + 112);
+        const float inner = std::max(camH, 300.0f);  // room for the buttons on the right
+        D2D1_RECT_F c4 = rect(x0, top + y, x0 + w, top + y + inner + 112);
         fill(c4, kPanel, 14);
         text(L"4.  Webcam hands (beta)", rect(c4.left + 26, c4.top + 14, c4.right - 24, c4.top + 44), fHeading_, kInk);
         D2D1_RECT_F view = rect(c4.left + 26, c4.top + 54, c4.left + 26 + camW, c4.top + 54 + camH);
@@ -1742,7 +1752,7 @@ void Launcher::drawVr(float x0, float w, float h) {
                           ? L"Turn on to move the virtual hands with your real hands. Teal = left, coral = right."
                           : mocap_.status();
         }
-        text(camNote, rect(c4.left + 26, view.bottom + 10, c4.right - 24, view.bottom + 46), fSmallWrap_, kMuted);
+        text(camNote, rect(c4.left + 26, view.bottom + 10, view.right, c4.bottom - 10), fSmallWrap_, kMuted);
         const float cx = view.right + 24;
         if (c4.right - cx >= 180) {
             button(rect(cx, view.top, c4.right - 24, view.top + 38), mocap_.running() ? L"Turn off camera" : L"Turn on camera",
@@ -1760,12 +1770,14 @@ void Launcher::drawVr(float x0, float w, float h) {
             button(rect(cx, view.top + 100, c4.right - 24, view.top + 138), gain, IdCamGain, false);
             button(rect(cx, view.top + 150, c4.right - 24, view.top + 188),
                    mocapFlip_ ? L"Flip camera: on" : L"Flip camera: off", IdCamFlip, false);
-            text(L"Your right hand should get the coral skeleton; if it's teal, click Flip camera. Hands "
-                 L"about an arm's length away. Lower 40% of the picture = the ground: pull your hands down "
-                 L"through it to walk, fast to launch. Pinch = trigger, fist = grip, Space jumps. Card 2 on too.",
-                 rect(cx, view.top + 196, c4.right - 24, view.bottom + 46), fSmallWrap_, kMuted);
+            button(rect(cx, view.top + 200, c4.right - 24, view.top + 238),
+                   mocapSharp_ ? L"Sharp camera: on" : L"Sharp camera: off", IdCamSharp, false);
+            text(L"Right hand should be coral; if it's teal, click Flip camera. Below the yellow line = the "
+                 L"ground: pull your hands down through it to walk, fast to launch. Pinch = trigger, fist = grip, "
+                 L"Space jumps. Sharp camera: less blur on fast moves, needs a bright room. Card 2 on too.",
+                 rect(cx, view.top + 246, c4.right - 24, c4.bottom - 10), fSmallWrap_, kMuted);
         }
-        y += camH + 124;
+        y += inner + 124;
     }
 
     // Keys, and a fair-play note.

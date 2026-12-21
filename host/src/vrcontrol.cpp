@@ -269,6 +269,10 @@ void VrControl::loop() {
         OneEuro u, v, size;
         float ref = 0;             // usual apparent size, for depth
         float local[3] = {};       // target, relative to the head (body space, before looking up)
+        float prev[3] = {};        // the target before it, to glide between camera frames
+        float interval = 0.033f;   // time between the last two camera frames (s)
+        bool glide = false;        // false right after (re)finding the hand: catch up instead
+        float vel[3] = {};         // target speed (m/s), to carry a swing on through a missed frame
         float trigger = 0, grip = 0;
     } camState[2];
 
@@ -386,6 +390,9 @@ void VrControl::loop() {
                 if (cam[h].seen && cam[h].time != c.sampleTime) {
                     const bool fresh = !c.sampleTime || cam[h].time > c.sampleTime + 300;  // (re)found
                     const float sdt = fresh ? 0.033f : std::clamp(float(cam[h].time - c.sampleTime) / 1000.0f, 0.01f, 0.2f);
+                    c.interval = sdt;
+                    std::memcpy(c.prev, c.local, sizeof(c.prev));
+                    c.glide = !fresh;
                     c.sampleTime = cam[h].time;
                     const auto& pts = cam[h].pts;
                     auto dist = [&](int a, int b) {  // in units of the picture's height
@@ -406,9 +413,10 @@ void VrControl::loop() {
                     float u = 0, v = 0;
                     for (int k : palmPts) u += pts[k][0] / 5, v += pts[k][1] / 5;
                     if (fresh) c.u.reset(), c.v.reset(), c.size.reset();
-                    u = c.u.filter(u, sdt, 1.2f, 4.0f);
-                    v = c.v.filter(v, sdt, 1.2f, 4.0f);
-                    const float size = std::max(1e-3f, c.size.filter(palm, sdt, 0.6f, 1.0f));
+                    // Still hands: strong smoothing. Fast hands: almost none (beta).
+                    u = c.u.filter(u, sdt, 0.8f, 6.0f);
+                    v = c.v.filter(v, sdt, 0.8f, 6.0f);
+                    const float size = std::max(1e-3f, c.size.filter(palm, sdt, 0.3f, 0.3f));
                     if (c.ref <= 0) c.ref = size;
                     c.ref += (size - c.ref) * std::min(1.0f, sdt / 20.0f);  // adapts over ~20 s
 
@@ -431,6 +439,7 @@ void VrControl::loop() {
                     c.local[0] = (0.5f - u) * aspect * 0.8f * g;
                     c.local[1] = gy;
                     c.local[2] = gz;
+                    for (int i = 0; i < 3; ++i) c.vel[i] = c.glide ? (c.local[i] - c.prev[i]) / sdt : 0.0f;
                 }
                 camHand[h] = c.sampleTime && now < c.sampleTime + 1500 && !(h == 1 && (aiming || clicking));
             }
@@ -443,13 +452,32 @@ void VrControl::loop() {
 
         for (int h = 0; h < 2 && !slamming; ++h) {
             if (camHand[h]) {
-                const float* l = camState[h].local;
+                // Glide from the previous camera frame's spot to the latest one over the
+                // time between frames: smooth, steady hand speed (the game turns hand speed
+                // into launches) for about one camera frame of delay.
+                const CamHand& c = camState[h];
+                const float f = std::clamp(float(now - c.sampleTime) / 1000.0f / c.interval, 0.0f, 1.0f);
+                float l[3];
+                for (int i = 0; i < 3; ++i) l[i] = c.glide ? c.prev[i] + (c.local[i] - c.prev[i]) * f : c.local[i];
+                // A late or missing frame (fast hands blur and get lost): let the swing
+                // coast on, slowing to a stop within 0.08 s and 15 cm, on top of the ground.
+                const float late = float(now - c.sampleTime) / 1000.0f - c.interval;
+                if (c.glide && late > 0) {
+                    const float e = std::min(late, 0.08f);
+                    const float speed = std::sqrt(c.vel[0] * c.vel[0] + c.vel[1] * c.vel[1] + c.vel[2] * c.vel[2]);
+                    float coast = e * (1.0f - e / 0.16f);  // decelerating
+                    if (speed * coast > 0.15f) coast = 0.15f / speed;
+                    for (int i = 0; i < 3; ++i) l[i] += c.vel[i] * coast;
+                    const float floor = -handDrop_ - 0.04f;
+                    if (l[1] < floor) l[2] += floor - l[1], l[1] = floor;
+                }
                 // Looking up tilts it too, so hands land on walls in front of you.
                 float local[3] = {l[0], headHeight + l[1] * ct - l[2] * st, l[1] * st + l[2] * ct};
                 float target[3];
                 toWorld(local[0], local[1], local[2], target);
                 target[1] = local[1];
-                const float k = std::min(1.0f, 25.0f * dt);
+                // Right after the hand is (re)found it catches up quickly instead of jumping.
+                const float k = std::min(1.0f, (c.glide ? 60.0f : 20.0f) * dt);
                 for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * k;
                 resting[h] = false;
                 continue;

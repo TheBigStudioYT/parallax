@@ -4,6 +4,7 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
+#include <strmif.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -217,9 +218,74 @@ void Mocap::process(const Frame& f) {
     const int W = f.w, H = f.h;
     ++frameNo_;
 
-    // Look for new hands when fewer than two are tracked: every frame with none, every
-    // fourth frame with one (the palm detector is the slow part).
-    if (tracks_.empty() || (tracks_.size() == 1 && frameNo_ % 4 == 0)) {
+    // The 21 joints of each tracked hand, then next frame's crop from them.
+    // A moving hand is looked for where it's heading, in a bigger crop when it's fast.
+    auto refine = [&](const std::vector<Track>& in, std::vector<Track>& kept) {
+        for (Track t : in) {
+            float cx = t.cx, cy = t.cy, size = t.size;
+            if (!t.fresh) {
+                cx += t.vx, cy += t.vy;
+                size *= 1.0f + std::min(0.4f, 1.5f * std::hypot(t.vx, t.vy) / std::max(1.0f, t.size));
+            }
+            t.cx = cx, t.cy = cy, t.size = size;
+            std::vector<float> input(224 * 224 * 3);
+            sampleCrop(f.rgb.data(), W, H, t.cx, t.cy, t.size, t.rot, 224, input.data());
+            const char* names[3] = {"Identity", "Identity_1", "Identity_2"};
+            std::vector<float> outs[3];
+            if (!o.run(o.hand, input, 224, names, 3, outs) || outs[0].size() != 63 || outs[1].empty() || outs[2].empty())
+                continue;
+            t.presence = outs[1][0];
+            if (t.presence < 0.5f) continue;  // lost it
+            const float c = std::cos(t.rot), s = std::sin(t.rot);
+            for (int k = 0; k < 21; ++k) {
+                const float lx = (outs[0][k * 3] / 224 - 0.5f) * t.size, ly = (outs[0][k * 3 + 1] / 224 - 0.5f) * t.size;
+                t.pts[k][0] = t.cx + lx * c - ly * s;
+                t.pts[k][1] = t.cy + lx * s + ly * c;
+                t.pts[k][2] = outs[0][k * 3 + 2] / 224 * t.size;
+            }
+            {
+                float pcx = 0, pcy = 0;
+                for (int k : {0, 5, 9, 13, 17}) pcx += t.pts[k][0] / 5, pcy += t.pts[k][1] / 5;
+                if (!t.fresh) {
+                    t.vx += (pcx - t.px - t.vx) * 0.6f;
+                    t.vy += (pcy - t.py - t.vy) * 0.6f;
+                }
+                t.px = pcx, t.py = pcy;
+                t.fresh = false;
+            }
+            // Right-hand score: on an ordinary (not mirrored) camera image, high = right hand.
+            t.right += (outs[2][0] - t.right) * 0.3f;
+
+            static const int idx[12] = {0, 1, 2, 3, 5, 6, 9, 10, 13, 14, 17, 18};
+            const float r = normAngle(kPi / 2 - std::atan2(-(t.pts[9][1] - t.pts[0][1]), t.pts[9][0] - t.pts[0][0]));
+            const float rc = std::cos(r), rs = std::sin(r);
+            float mn[2] = {1e9f, 1e9f}, mx[2] = {-1e9f, -1e9f};
+            for (int k : idx) {  // the joints' box, in the hand's own (turned) frame
+                const float qx = t.pts[k][0] * rc + t.pts[k][1] * rs, qy = -t.pts[k][0] * rs + t.pts[k][1] * rc;
+                mn[0] = std::min(mn[0], qx), mx[0] = std::max(mx[0], qx);
+                mn[1] = std::min(mn[1], qy), mx[1] = std::max(mx[1], qy);
+            }
+            const float mx0 = (mn[0] + mx[0]) / 2, my0 = (mn[1] + mx[1]) / 2, bw = mx[0] - mn[0], bh = mx[1] - mn[1];
+            t.rot = r;
+            t.cx = mx0 * rc - my0 * rs + 0.1f * bh * rs;
+            t.cy = mx0 * rs + my0 * rc - 0.1f * bh * rc;
+            t.size = std::max(bw, bh) * 2.0f;
+            if (t.size < 16) continue;
+            bool dup = false;  // two crops sliding onto the same hand
+            for (const Track& k : kept) dup |= std::hypot(t.cx - k.cx, t.cy - k.cy) < 0.3f * std::max(t.size, k.size);
+            if (!dup) kept.push_back(t);
+        }
+    };
+    std::vector<Track> kept;
+    refine(tracks_, kept);
+    const bool lost = kept.size() < tracks_.size();
+    tracks_ = kept;
+
+    // Look for new hands when fewer than two are tracked: every frame with none or when a
+    // hand was just lost (a fast move), every other frame with one. New hands get their
+    // joints in this same frame.
+    std::vector<Track> newTracks;
+    if (tracks_.size() < 2 && (tracks_.empty() || lost || frameNo_ % 2 == 0)) {
         const float side = float(std::max(W, H));
         std::vector<float> input(192 * 192 * 3);
         sampleCrop(f.rgb.data(), W, H, W / 2.0f, H / 2.0f, side, 0, 192, input.data());
@@ -259,52 +325,12 @@ void Mocap::process(const Frame& f) {
                 t.cx = d.cx + 0.5f * d.h * std::sin(t.rot);
                 t.cy = d.cy - 0.5f * d.h * std::cos(t.rot);
                 t.size = std::max(d.w, d.h) * 2.6f;
-                tracks_.push_back(t);
+                newTracks.push_back(t);
             }
         }
     }
+    refine(newTracks, tracks_);
 
-    // The 21 joints of each tracked hand, then next frame's crop from them.
-    std::vector<Track> kept;
-    for (Track t : tracks_) {
-        std::vector<float> input(224 * 224 * 3);
-        sampleCrop(f.rgb.data(), W, H, t.cx, t.cy, t.size, t.rot, 224, input.data());
-        const char* names[3] = {"Identity", "Identity_1", "Identity_2"};
-        std::vector<float> outs[3];
-        if (!o.run(o.hand, input, 224, names, 3, outs) || outs[0].size() != 63 || outs[1].empty() || outs[2].empty())
-            continue;
-        t.presence = outs[1][0];
-        if (t.presence < 0.5f) continue;  // lost it
-        const float c = std::cos(t.rot), s = std::sin(t.rot);
-        for (int k = 0; k < 21; ++k) {
-            const float lx = (outs[0][k * 3] / 224 - 0.5f) * t.size, ly = (outs[0][k * 3 + 1] / 224 - 0.5f) * t.size;
-            t.pts[k][0] = t.cx + lx * c - ly * s;
-            t.pts[k][1] = t.cy + lx * s + ly * c;
-            t.pts[k][2] = outs[0][k * 3 + 2] / 224 * t.size;
-        }
-        // Right-hand score: on an ordinary (not mirrored) camera image, high = right hand.
-        t.right += (outs[2][0] - t.right) * 0.3f;
-
-        static const int idx[12] = {0, 1, 2, 3, 5, 6, 9, 10, 13, 14, 17, 18};
-        const float r = normAngle(kPi / 2 - std::atan2(-(t.pts[9][1] - t.pts[0][1]), t.pts[9][0] - t.pts[0][0]));
-        const float rc = std::cos(r), rs = std::sin(r);
-        float mn[2] = {1e9f, 1e9f}, mx[2] = {-1e9f, -1e9f};
-        for (int k : idx) {  // the joints' box, in the hand's own (turned) frame
-            const float qx = t.pts[k][0] * rc + t.pts[k][1] * rs, qy = -t.pts[k][0] * rs + t.pts[k][1] * rc;
-            mn[0] = std::min(mn[0], qx), mx[0] = std::max(mx[0], qx);
-            mn[1] = std::min(mn[1], qy), mx[1] = std::max(mx[1], qy);
-        }
-        const float mx0 = (mn[0] + mx[0]) / 2, my0 = (mn[1] + mx[1]) / 2, bw = mx[0] - mn[0], bh = mx[1] - mn[1];
-        t.rot = r;
-        t.cx = mx0 * rc - my0 * rs + 0.1f * bh * rs;
-        t.cy = mx0 * rs + my0 * rc - 0.1f * bh * rc;
-        t.size = std::max(bw, bh) * 2.0f;
-        if (t.size < 16) continue;
-        bool dup = false;  // two crops sliding onto the same hand
-        for (const Track& k : kept) dup |= std::hypot(t.cx - k.cx, t.cy - k.cy) < 0.3f * std::max(t.size, k.size);
-        if (!dup) kept.push_back(t);
-    }
-    tracks_ = kept;
 
     // Hand them out: each to the side its shape says, or by position if both look alike
     // (the camera faces you, so your right hand is on the left of its image).
@@ -442,6 +468,7 @@ void Mocap::run(int camera) {
     // Read it as RGB (Windows converts for us), near 640x480 for speed.
     int W = 0, H = 0;
     LONG stride = 0;
+    bool sharpSet = false;
     GUID subtype = GUID_NULL;
     if (failure.empty()) {
         MFCreateAttributes(&attr, 2);
@@ -502,6 +529,16 @@ void Mocap::run(int camera) {
         running_ = false;
     } else {
         aspect_ = float(W) / float(H);
+        if (sharp_) {
+            // A short exposure: 2^-8 s, or the shortest the camera allows if that's longer.
+            IAMCameraControl* cc = nullptr;
+            if (SUCCEEDED(source->QueryInterface(IID_IAMCameraControl, reinterpret_cast<void**>(&cc)))) {
+                long mn = 0, mx = 0, step = 0, def = 0, flags = 0;
+                if (SUCCEEDED(cc->GetRange(CameraControl_Exposure, &mn, &mx, &step, &def, &flags)))
+                    sharpSet = SUCCEEDED(cc->Set(CameraControl_Exposure, std::clamp(-8L, mn, mx), CameraControl_Flags_Manual));
+                cc->Release();
+            }
+        }
         setStatus(L"Looking for your hands...");
     }
 
@@ -595,6 +632,7 @@ void Mocap::run(int camera) {
                           : hs[0].seen && hs[1].seen ? L"Tracking both hands."
                           : hs[0].seen              ? L"Tracking your left hand."
                                                     : L"Tracking your right hand.";
+                if (sharp_ && !sharpSet) status_ += L" This camera doesn't allow sharp mode.";
             }
             ++fpsFrames;
             const ULONGLONG now = GetTickCount64();
@@ -607,6 +645,14 @@ void Mocap::run(int camera) {
         sample->Release();
     }
     running_ = false;
+    if (sharpSet) {  // give the camera its automatic exposure back for other apps
+        IAMCameraControl* cc = nullptr;
+        if (SUCCEEDED(source->QueryInterface(IID_IAMCameraControl, reinterpret_cast<void**>(&cc)))) {
+            long v = 0, flags = 0;
+            if (SUCCEEDED(cc->Get(CameraControl_Exposure, &v, &flags))) cc->Set(CameraControl_Exposure, v, CameraControl_Flags_Auto);
+            cc->Release();
+        }
+    }
     release(reader);
     if (source) source->Shutdown();
     release(source);

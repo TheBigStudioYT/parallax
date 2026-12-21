@@ -41,6 +41,9 @@ public:
     // Some webcams send a mirrored picture, which swaps your hands. Flip turns it back
     // (check: in the preview your right hand should get the coral skeleton).
     void setFlip(bool f) { flip_ = f; }
+    // Sharp mode: a short exposure, so fast hands blur less (needs good light). Takes
+    // effect when the camera starts.
+    void setSharp(bool s) { sharp_ = s; }
     std::wstring status();  // what it's doing, or why it stopped
 
     // A small copy of the latest camera image (BGRA, top-down, not mirrored).
@@ -56,6 +59,9 @@ private:
         float pts[21][3];         // camera pixels
         float right = 0.5f;       // smoothed "this is a right hand" score
         float presence = 0;
+        bool fresh = true;           // just found by the palm detector
+        float px = 0, py = 0;        // palm centre last frame (camera pixels)
+        float vx = 0, vy = 0;        // its movement per frame, to predict the next crop
     };
 
     void run(int camera);
@@ -74,7 +80,7 @@ private:
     int previewW_ = 0, previewH_ = 0;
 
     std::atomic<float> aspect_{4.0f / 3.0f}, fps_{0};
-    std::atomic<bool> flip_{false};
+    std::atomic<bool> flip_{false}, sharp_{false};
 
     // Worker-thread only.
     std::vector<Track> tracks_;

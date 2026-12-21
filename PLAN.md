@@ -215,7 +215,14 @@ bottom edge, and the snap read as a huge stroke); the lower 40% of the picture i
 ground, and moving further down slides the hand back along it instead of into it, so
 pulling down the picture walks you forward (depth from hand size alone was too weak and
 noisy); a Flip camera setting for webcams that send a mirrored picture (that can't be
-detected from the picture: mirroring keeps a right-hand shape on the left). Gestures
+detected from the picture: mirroring keeps a right-hand shape on the left).
+v0.7.2, "doesn't like quick movements and jitters a bit": the tracker predicts each hand's
+crop from its speed and widens it when fast, re-runs the palm detector in the same frame a
+hand is lost, and looks for a second hand every other frame (synthetic test, hand sliding
+70/100 px per frame: kept in 20/20 frames, was 15 and 12). The controls glide between camera
+frames instead of chasing (steady hand speed), filter less when fast and more when still,
+and let a swing coast up to 0.08 s / 15 cm through a lost frame. Sharp camera sets a short
+manual exposure (IAMCameraControl) for less motion blur, the main cause left. Gestures
 from joint distances in palm lengths: index curl or thumb-index pinch -> trigger, middle/
 ring/little curl -> grip. Hands the camera loses fall back to the touchpad. Keep it only if
 fast Gorilla Tag-style strokes feel right in testing; webcams are weak at depth and add delay.

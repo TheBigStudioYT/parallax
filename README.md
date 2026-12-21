@@ -51,8 +51,11 @@ zip).
   when you look up. Toward the camera reaches forward a little.
 - Your right hand should get the coral skeleton in the preview. If it's teal, your webcam
   sends a mirrored picture: click **Flip camera**.
-- Hand positions are filtered against shake, and a hand the camera loses is held still for
-  1.5 s before it goes back to the touchpad.
+- Hand positions are filtered against shake and glide smoothly between camera frames. A
+  hand the camera loses mid-swing coasts on briefly (fast hands blur), then is held still
+  for 1.5 s before it goes back to the touchpad.
+- **Sharp camera** asks the webcam for a short exposure so fast hands blur less. It needs a
+  bright room; Parallax gives the camera its automatic exposure back when it stops.
 - Bend your index finger or pinch thumb and index = **trigger**; curl the other fingers
   (a fist) = **grip**. Your eyes-to-hand line aims the laser.
 - **Hand movement** scales how far the virtual hands move. Space still jumps, and a hand the
