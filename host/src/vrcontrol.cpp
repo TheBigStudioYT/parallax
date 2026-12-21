@@ -228,6 +228,8 @@ void VrControl::write(const vrlink::State& s) {
     shared_->sequence = sequence + 1;  // even: done
 }
 
+constexpr float kHandDownSpeed = 1.5f;  // m/s
+
 void VrControl::loop() {
     float yaw = 0, pitch = 0;
     float hand[2][3] = {{-0.25f, 0.75f, -0.35f}, {0.25f, 0.75f, -0.35f}};
@@ -311,8 +313,8 @@ void VrControl::loop() {
             if (finger) {
                 const float zoneX = finger->x * 3.0f - float(h);  // 0..1 across this hand's zone
                 local[0] = (h == 0 ? -0.3f : 0.3f) + (zoneX - 0.5f) * 0.5f;
-                local[1] = 0.02f;  // the ground
-                local[2] = (-0.6f + finger->y * 0.75f) * reach;  // top of the pad = forward
+                local[1] = headHeight - handDrop_;  // down to the ground
+                local[2] = (-0.6f + finger->y * 0.8f) * reach;  // top of the pad = forward
                 speed = 30.0f;
             } else {
                 // Resting: in front of the chest, pointing where you look (to aim lasers).
@@ -325,8 +327,14 @@ void VrControl::loop() {
             float target[3];
             toWorld(local[0], local[1], local[2], target);
             target[1] = local[1];
+            // Across the ground the hand follows your finger closely. Down, it moves at a
+            // steady speed: a hand that slams into the ground throws you up in the air.
             const float k = std::min(1.0f, speed * dt);
-            for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * k;
+            hand[h][0] += (target[0] - hand[h][0]) * k;
+            hand[h][2] += (target[2] - hand[h][2]) * k;
+            const float dy = target[1] - hand[h][1];
+            if (dy < 0) hand[h][1] += std::max(dy, -kHandDownSpeed * dt);
+            else hand[h][1] += dy * std::min(1.0f, 10.0f * dt);
         }
 
         vrlink::State s = {};

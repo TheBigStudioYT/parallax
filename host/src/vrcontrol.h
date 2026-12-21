@@ -49,6 +49,9 @@ public:
     void setReach(float s) { reach_ = s; }
     // Extra upward tilt (radians) for resting hands, so their lasers meet where you look.
     void setAimTilt(float r) { aimTilt_ = r; }
+    // How far below your head a hand goes when you touch its zone (metres). Games like
+    // Gorilla Tag hold your body up on your hands, so this is roughly how high you stand.
+    void setHandDrop(float m) { handDrop_ = m; }
 
 private:
     struct Contact {
@@ -83,5 +86,5 @@ private:
     HANDLE mapping_ = nullptr;
     vrlink::State* shared_ = nullptr;
 
-    std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f}, aimTilt_{0.0f};
+    std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f}, aimTilt_{0.0f}, handDrop_{0.55f};
 };

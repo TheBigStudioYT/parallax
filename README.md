@@ -14,8 +14,10 @@ The **Virtual headset** page installs Parallax's SteamVR driver (built from
 `vrdriver/`, embedded in the exe). SteamVR then sees a headset, whose view fills your
 main screen (Alt+Tab to get back to Parallax), and two controllers moved by your **touchpad**:
 
-- left third: left hand. Touch puts the hand on the ground under your finger (top
+- left third: left hand. Touch lowers the hand to the ground under your finger (top
   of the pad = forward); swipe down to push yourself forward; lift to raise it.
+  **Stand height** sets how far below your head the hand touches down; lower it if
+  touching down throws you up.
 - middle third: right hand, the same way.
 - right third: look around.
 - a hand with no finger on it rests in front of you and points where you look, so

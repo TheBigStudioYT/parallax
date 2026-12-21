@@ -38,7 +38,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.6.4";
+const wchar_t* kVersion = L"v0.6.5";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -78,6 +78,9 @@ constexpr int kVrSpeedCount = sizeof(kVrSpeeds) / sizeof(kVrSpeeds[0]);
 // controller at an angle, so this lifts it back onto where you're looking.
 constexpr int kVrAimTilts[] = {0, 10, 20, 30, 40, 50, 60};
 constexpr int kVrAimCount = sizeof(kVrAimTilts) / sizeof(kVrAimTilts[0]);
+// How far below your head a hand reaches the ground, in metres (roughly how tall you stand).
+constexpr float kVrDrops[] = {0.35f, 0.45f, 0.55f, 0.65f, 0.8f, 1.0f};
+constexpr int kVrDropCount = sizeof(kVrDrops) / sizeof(kVrDrops[0]);
 
 template <class T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
@@ -775,6 +778,11 @@ void Launcher::onCommand(int id, bool rightButton) {
         vr_.setReach(kVrSpeeds[vrReach_]);
         saveSettings();
         break;
+    case IdVrDrop:
+        vrDrop_ = (vrDrop_ + 1) % kVrDropCount;
+        vr_.setHandDrop(kVrDrops[vrDrop_]);
+        saveSettings();
+        break;
     case IdVrAim:
         vrAim_ = (vrAim_ + 1) % kVrAimCount;
         vr_.setAimTilt(kVrAimTilts[vrAim_] * 3.14159265f / 180.0f);
@@ -919,6 +927,9 @@ void Launcher::loadSettings() {
     vrAim_ = std::clamp(int(GetPrivateProfileIntW(L"VR", L"Aim", 2, library::settingsFile().c_str())), 0,
                         kVrAimCount - 1);
     vr_.setAimTilt(kVrAimTilts[vrAim_] * 3.14159265f / 180.0f);
+    vrDrop_ = std::clamp(int(GetPrivateProfileIntW(L"VR", L"Drop", 2, library::settingsFile().c_str())), 0,
+                         kVrDropCount - 1);
+    vr_.setHandDrop(kVrDrops[vrDrop_]);
 }
 
 void Launcher::saveSettings() {
@@ -928,6 +939,7 @@ void Launcher::saveSettings() {
     WritePrivateProfileStringW(L"VR", L"Look", std::to_wstring(vrLook_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"VR", L"Reach", std::to_wstring(vrReach_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"VR", L"Aim", std::to_wstring(vrAim_).c_str(), library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"VR", L"Drop", std::to_wstring(vrDrop_).c_str(), library::settingsFile().c_str());
 }
 
 // ---------------------------------------------------------------------------
@@ -1616,9 +1628,12 @@ void Launcher::drawVr(float x0, float w, float h) {
         button(rect(bx, pad.top, c3.right - 24, pad.top + 38), look, IdVrLook, false);
         button(rect(bx, pad.top + 50, c3.right - 24, pad.top + 88), reach, IdVrReach, false);
         button(rect(bx, pad.top + 100, c3.right - 24, pad.top + 138), aim, IdVrAim, false);
-        text(L"Resting hands point where you look: aim with the look controls, then press E (right "
-             L"trigger) to click. If the lasers land low, raise Laser tilt.",
-             rect(bx, pad.top + 150, c3.right - 24, pad.bottom), fSmallWrap_, kMuted);
+        wchar_t drop[64];
+        swprintf(drop, 64, L"Stand height %.2g m", kVrDrops[vrDrop_]);
+        button(rect(bx, pad.top + 150, c3.right - 24, pad.top + 188), drop, IdVrDrop, false);
+        text(L"Stand height: how far below your head a hand touches down. Lower it if touching "
+             L"down throws you up; raise it if your hands don't reach the ground.",
+             rect(bx, pad.top + 198, c3.right - 24, pad.bottom), fSmallWrap_, kMuted);
     }
     y += padH + 116;
 
