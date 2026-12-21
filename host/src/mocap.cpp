@@ -543,6 +543,7 @@ void Mocap::run(int camera) {
             }
             if (base) {
                 uint8_t* dst = frame.rgb.data();
+                const bool flip = flip_;
                 for (int y = 0; y < H; ++y) {
                     const BYTE* row = base + ptrdiff_t(y) * pitch;
                     uint8_t* d = dst + size_t(y) * W * 3;
@@ -562,6 +563,9 @@ void Mocap::run(int camera) {
                         const BYTE* uv = base + ptrdiff_t(H) * pitch + ptrdiff_t(y / 2) * pitch;
                         for (int x = 0; x < W; ++x) yuvToRgb(row[x], uv[x & ~1], uv[(x & ~1) + 1], d + x * 3);
                     }
+                    if (flip)  // mirror the row back
+                        for (int a = 0, b = W - 1; a < b; ++a, --b)
+                            for (int ch = 0; ch < 3; ++ch) std::swap(d[a * 3 + ch], d[b * 3 + ch]);
                 }
             }
             if (locked2d) b2->Unlock2D();

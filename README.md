@@ -45,8 +45,14 @@ virtual hands with them (Google's MediaPipe Hands models, run by ONNX Runtime; s
 `host/src/mocap.cpp`). Keep `onnxruntime.dll` next to `parallax-host.exe` (it comes in the
 zip).
 
-- Hold your hands up about an arm's length from the camera. Up and down in the picture is
-  up and down; toward the camera reaches forward (judged by how big your hand looks).
+- Hold your hands up about an arm's length from the camera. The picture is like a wall in
+  front of you: its lower 40% (below the yellow line in the preview) is the ground. Pull
+  your hands down through it to walk forward; pull fast to launch. Up high climbs walls
+  when you look up. Toward the camera reaches forward a little.
+- Your right hand should get the coral skeleton in the preview. If it's teal, your webcam
+  sends a mirrored picture: click **Flip camera**.
+- Hand positions are filtered against shake, and a hand the camera loses is held still for
+  1.5 s before it goes back to the touchpad.
 - Bend your index finger or pinch thumb and index = **trigger**; curl the other fingers
   (a fist) = **grip**. Your eyes-to-hand line aims the laser.
 - **Hand movement** scales how far the virtual hands move. Space still jumps, and a hand the

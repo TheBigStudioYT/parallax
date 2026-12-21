@@ -208,7 +208,14 @@ ONNX (assets/mocap/), run with ONNX Runtime 1.20.1 loaded from onnxruntime.dll b
 (Windows 11 has its own, older copy). About 11 ms per frame for two hands on a desktop CPU.
 
 Mapping (host/src/vrcontrol.cpp): picture position -> left/right and up/down; apparent hand
-size against its ~20 s average -> forward reach; eye-to-hand line -> controller aim. Gestures
+size against its ~20 s average -> forward reach; eye-to-hand line -> controller aim.
+v0.7.1, after the first real test felt bad: positions go through a 1-euro filter; a lost hand
+is held for 1.5 s instead of snapping to the resting pose (the camera loses hands at the
+bottom edge, and the snap read as a huge stroke); the lower 40% of the picture is the
+ground, and moving further down slides the hand back along it instead of into it, so
+pulling down the picture walks you forward (depth from hand size alone was too weak and
+noisy); a Flip camera setting for webcams that send a mirrored picture (that can't be
+detected from the picture: mirroring keeps a right-hand shape on the left). Gestures
 from joint distances in palm lengths: index curl or thumb-index pinch -> trigger, middle/
 ring/little curl -> grip. Hands the camera loses fall back to the touchpad. Keep it only if
 fast Gorilla Tag-style strokes feel right in testing; webcams are weak at depth and add delay.

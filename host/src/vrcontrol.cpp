@@ -17,6 +17,25 @@ constexpr USHORT kUsageTouchpad = 0x05, kUsageTipSwitch = 0x42, kUsageContactId 
 
 constexpr float kPi = 3.14159265f;
 
+// The "1 euro" filter: smooths small shakes strongly but follows fast moves closely.
+struct OneEuro {
+    bool init = false;
+    float x = 0, dx = 0;
+    void reset() { init = false; }
+    static float alpha(float dt, float cutoff) { return 1.0f / (1.0f + 1.0f / (2 * kPi * cutoff * dt)); }
+    float filter(float value, float dt, float minCutoff, float beta) {
+        if (!init) {
+            init = true;
+            x = value;
+            dx = 0;
+            return x;
+        }
+        dx += alpha(dt, 1.0f) * ((value - x) / dt - dx);
+        x += alpha(dt, minCutoff + beta * std::fabs(dx)) * (value - x);
+        return x;
+    }
+};
+
 struct Quat { float w, x, y, z; };
 Quat mul(const Quat& a, const Quat& b) {
     return {a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z, a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
@@ -243,8 +262,15 @@ void VrControl::loop() {
     float aimYaw = 0, aimPitch = 0;  // aim mode's turn of the right hand's laser
     bool wasAiming = false;
     ULONGLONG slamStart = 0, slamUntil = 0;
-    float mocapRef[2] = {0, 0};          // each webcam hand's usual size, for depth
-    float mocapTrigger[2] = {0, 0}, mocapGrip[2] = {0, 0};
+    // Webcam hands: per hand, the latest camera sample (filtered), turned into a spot
+    // relative to the head. It's held briefly when the camera loses the hand.
+    struct CamHand {
+        ULONGLONG sampleTime = 0;  // the camera frame last used
+        OneEuro u, v, size;
+        float ref = 0;             // usual apparent size, for depth
+        float local[3] = {};       // target, relative to the head (body space, before looking up)
+        float trigger = 0, grip = 0;
+    } camState[2];
 
     while (running_) {
         Sleep(4);
@@ -347,58 +373,83 @@ void VrControl::loop() {
             }
         }
 
-        // Webcam hands.
-        Mocap::Hand cam[2];
+        // Webcam hands. Each new camera sample is filtered (less shake, little lag on fast
+        // moves) and turned into a target; between samples, and for a moment after the
+        // camera loses a hand, the hand keeps heading to the last target.
         bool camHand[2] = {false, false};
-        float aspect = 4.0f / 3.0f;
         if (Mocap* m = mocap_; m && m->running()) {
+            Mocap::Hand cam[2];
             m->hands(cam);
-            aspect = m->aspect();
-            for (int h = 0; h < 2; ++h)
-                camHand[h] = cam[h].seen && cam[h].time + 250 > now && !(h == 1 && (aiming || clicking));
+            const float aspect = m->aspect();
+            for (int h = 0; h < 2; ++h) {
+                CamHand& c = camState[h];
+                if (cam[h].seen && cam[h].time != c.sampleTime) {
+                    const bool fresh = !c.sampleTime || cam[h].time > c.sampleTime + 300;  // (re)found
+                    const float sdt = fresh ? 0.033f : std::clamp(float(cam[h].time - c.sampleTime) / 1000.0f, 0.01f, 0.2f);
+                    c.sampleTime = cam[h].time;
+                    const auto& pts = cam[h].pts;
+                    auto dist = [&](int a, int b) {  // in units of the picture's height
+                        const float dx = (pts[a][0] - pts[b][0]) * aspect, dy = pts[a][1] - pts[b][1],
+                                    dz = (pts[a][2] - pts[b][2]) * aspect;
+                        return std::sqrt(dx * dx + dy * dy + dz * dz);
+                    };
+                    // Gestures. A straight finger's tip is about 2 palm-lengths from the
+                    // wrist, a curled one under 1.
+                    const float palm = std::max(1e-3f, dist(0, 9));
+                    auto curl = [&](int tip) { return std::clamp((1.75f - dist(tip, 0) / palm) / 0.8f, 0.0f, 1.0f); };
+                    const float pinch = std::clamp((0.45f - dist(4, 8) / palm) / 0.25f, 0.0f, 1.0f);
+                    c.trigger = std::max(curl(8), pinch);
+                    c.grip = (curl(12) + curl(16) + curl(20)) / 3.0f;
+
+                    // Position: the middle of the palm in the picture, and its size.
+                    const int palmPts[5] = {0, 5, 9, 13, 17};
+                    float u = 0, v = 0;
+                    for (int k : palmPts) u += pts[k][0] / 5, v += pts[k][1] / 5;
+                    if (fresh) c.u.reset(), c.v.reset(), c.size.reset();
+                    u = c.u.filter(u, sdt, 1.2f, 4.0f);
+                    v = c.v.filter(v, sdt, 1.2f, 4.0f);
+                    const float size = std::max(1e-3f, c.size.filter(palm, sdt, 0.6f, 1.0f));
+                    if (c.ref <= 0) c.ref = size;
+                    c.ref += (size - c.ref) * std::min(1.0f, sdt / 20.0f);  // adapts over ~20 s
+
+                    // The picture is a wall in front of you. Its lower part is the ground:
+                    // a hand that goes below the ground line stays on the ground and slides
+                    // back instead, so pulling your hands down the picture walks you
+                    // forward (Gorilla Tag-style), and hands never dig deep into the ground.
+                    const float g = mocapGain_ * reach;
+                    constexpr float kGroundLine = 0.6f;  // 60% down the picture
+                    constexpr float kSpan = 1.2f;        // metres from the top of the picture to the bottom
+                    const float ground = -handDrop_;
+                    float gy = ground + (kGroundLine - v) * kSpan * g;
+                    const float forward = std::clamp(0.3f * (1.0f - c.ref / size), -0.2f, 0.3f);  // toward the camera
+                    float gz = -(0.4f + forward * g);
+                    if (gy < ground) {
+                        gz += ground - gy;
+                        gy = ground - 0.04f;
+                    }
+                    // The camera faces you, so your right hand is on the left of its picture.
+                    c.local[0] = (0.5f - u) * aspect * 0.8f * g;
+                    c.local[1] = gy;
+                    c.local[2] = gz;
+                }
+                camHand[h] = c.sampleTime && now < c.sampleTime + 1500 && !(h == 1 && (aiming || clicking));
+            }
+        } else {
+            camState[0].sampleTime = camState[1].sampleTime = 0;
         }
-        for (int h = 0; h < 2; ++h) {
-            mocapTrigger[h] = mocapGrip[h] = 0;
-            if (!camHand[h]) continue;
-            const auto& pts = cam[h].pts;
-            // Joint k in units of the camera image's height.
-            auto dist = [&](int a, int b) {
-                const float dx = (pts[a][0] - pts[b][0]) * aspect, dy = pts[a][1] - pts[b][1],
-                            dz = (pts[a][2] - pts[b][2]) * aspect;
-                return std::sqrt(dx * dx + dy * dy + dz * dz);
-            };
-            const float palm = std::max(1e-3f, dist(0, 9));
-            // A straight finger's tip is about 2 palm-lengths from the wrist, a curled one under 1.
-            auto curl = [&](int tip) { return std::clamp((1.75f - dist(tip, 0) / palm) / 0.8f, 0.0f, 1.0f); };
-            const float pinch = std::clamp((0.45f - dist(4, 8) / palm) / 0.25f, 0.0f, 1.0f);
-            mocapTrigger[h] = std::max(curl(8), pinch);
-            mocapGrip[h] = (curl(12) + curl(16) + curl(20)) / 3.0f;
-        }
+        float mocapTrigger[2] = {0, 0}, mocapGrip[2] = {0, 0};
+        for (int h = 0; h < 2; ++h)
+            if (camHand[h]) mocapTrigger[h] = camState[h].trigger, mocapGrip[h] = camState[h].grip;
 
         for (int h = 0; h < 2 && !slamming; ++h) {
             if (camHand[h]) {
-                // Where your hand is in the picture places the virtual hand; how big it
-                // looks (compared with usual) says how far forward you reach.
-                const auto& pts = cam[h].pts;
-                const int palmPts[5] = {0, 5, 9, 13, 17};
-                float u = 0, v = 0;
-                for (int k : palmPts) u += pts[k][0] / 5, v += pts[k][1] / 5;
-                const float dx = (pts[9][0] - pts[0][0]) * aspect, dy = pts[9][1] - pts[0][1];
-                const float size = std::max(1e-3f, std::sqrt(dx * dx + dy * dy));
-                if (mocapRef[h] <= 0) mocapRef[h] = size;
-                mocapRef[h] += (size - mocapRef[h]) * std::min(1.0f, dt / 20.0f);  // adapts over ~20 s
-                const float g = mocapGain_ * reach;
-                const float forward = std::clamp(0.55f * (1.0f - mocapRef[h] / size), -0.3f, 0.45f);
-                const float span = handDrop_ + 0.45f;  // top of the picture to the bottom, in metres
-                // The camera faces you, so your right hand is on the left of its picture.
-                const float gx = (0.5f - u) * aspect * 0.8f * g;
-                const float gy = 0.2f - span / 2 - (v - 0.5f) * span * g;  // relative to the head
-                const float gz = -(0.35f + forward * g);
-                float local[3] = {gx, headHeight + gy * ct - gz * st, gy * st + gz * ct};  // looking up tilts it too
+                const float* l = camState[h].local;
+                // Looking up tilts it too, so hands land on walls in front of you.
+                float local[3] = {l[0], headHeight + l[1] * ct - l[2] * st, l[1] * st + l[2] * ct};
                 float target[3];
                 toWorld(local[0], local[1], local[2], target);
                 target[1] = local[1];
-                const float k = std::min(1.0f, 30.0f * dt);
+                const float k = std::min(1.0f, 25.0f * dt);
                 for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * k;
                 resting[h] = false;
                 continue;

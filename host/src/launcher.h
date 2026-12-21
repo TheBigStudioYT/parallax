@@ -57,7 +57,7 @@ private:
         IdImportTile, IdImportAction, IdImportRefresh, IdImportHelp,
         IdPlayAction, IdPlayStop, IdPlayBack,
         IdNavVr, IdVrDriver, IdVrToggle, IdVrLook, IdVrReach, IdVrAim, IdVrDrop,
-        IdCamToggle, IdCamPick, IdCamGain,
+        IdCamToggle, IdCamPick, IdCamGain, IdCamFlip,
         IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
         IdApp = 1000,  // IdApp + index into apps_
@@ -207,6 +207,7 @@ private:
     bool camerasListed_ = false;
     int mocapCamera_ = 0;
     int mocapGain_ = 2;  // index into kMocapGains
+    bool mocapFlip_ = false;
     bool vrHaveSteamVr_ = false, vrInstalled_ = false, vrOutdated_ = false, vrSteamRunning_ = false;
     int vrLook_ = 2, vrReach_ = 2;  // indexes into kVrSpeeds
     int vrAim_ = 2;                  // index into kVrAimTilts

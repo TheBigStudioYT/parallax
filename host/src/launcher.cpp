@@ -38,7 +38,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.7.0";
+const wchar_t* kVersion = L"v0.7.1";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -802,6 +802,11 @@ void Launcher::onCommand(int id, bool rightButton) {
             saveSettings();
         }
         break;
+    case IdCamFlip:
+        mocapFlip_ = !mocapFlip_;
+        mocap_.setFlip(mocapFlip_);
+        saveSettings();
+        break;
     case IdCamGain:
         mocapGain_ = (mocapGain_ + 1) % kMocapGainCount;
         vr_.setMocapGain(kMocapGains[mocapGain_]);
@@ -963,6 +968,8 @@ void Launcher::loadSettings() {
     mocapGain_ = std::clamp(int(GetPrivateProfileIntW(L"Webcam", L"Gain", 2, library::settingsFile().c_str())), 0,
                             kMocapGainCount - 1);
     vr_.setMocapGain(kMocapGains[mocapGain_]);
+    mocapFlip_ = GetPrivateProfileIntW(L"Webcam", L"Flip", 0, library::settingsFile().c_str()) != 0;
+    mocap_.setFlip(mocapFlip_);
     vr_.setMocap(&mocap_);
 }
 
@@ -976,6 +983,7 @@ void Launcher::saveSettings() {
     WritePrivateProfileStringW(L"VR", L"Drop", std::to_wstring(vrDrop_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Webcam", L"Camera", std::to_wstring(mocapCamera_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Webcam", L"Gain", std::to_wstring(mocapGain_).c_str(), library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"Webcam", L"Flip", mocapFlip_ ? L"1" : L"0", library::settingsFile().c_str());
 }
 
 // ---------------------------------------------------------------------------
@@ -1702,6 +1710,11 @@ void Launcher::drawVr(float x0, float w, float h) {
                                        view.left + (camW + dw) / 2, view.top + (camH + dh) / 2);
                 target_->DrawBitmap(bmp, img);
                 bmp->Release();
+                // Below this line is the ground (see vrcontrol.cpp).
+                const float gy = img.top + 0.6f * dh;
+                brush_->SetColor(D2D1::ColorF(0xF4B942, 0.85f));
+                target_->DrawLine(D2D1::Point2F(img.left, gy), D2D1::Point2F(img.right, gy), brush_, 2.0f);
+                text(L"ground", rect(img.left + 8, gy + 2, img.left + 90, gy + 22), fSmallWrap_, 0xF4B942);
                 static const int bones[21][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {0, 5}, {5, 6}, {6, 7}, {7, 8},
                                                  {5, 9}, {9, 10}, {10, 11}, {11, 12}, {9, 13}, {13, 14}, {14, 15},
                                                  {15, 16}, {13, 17}, {0, 17}, {17, 18}, {18, 19}, {19, 20}};
@@ -1745,11 +1758,12 @@ void Launcher::drawVr(float x0, float w, float h) {
             wchar_t gain[64];
             swprintf(gain, 64, L"Hand movement %.2gx", kMocapGains[mocapGain_]);
             button(rect(cx, view.top + 100, c4.right - 24, view.top + 138), gain, IdCamGain, false);
-            text(L"Hold your hands up in front of the camera, about an arm's length away. Move them like real "
-                 L"VR hands: down to the bottom of the picture touches the ground, toward the camera reaches "
-                 L"forward. Pinch or bend your index finger = trigger, make a fist = grip. Space still jumps. "
-                 L"Turn on the controls (card 2) too.",
-                 rect(cx, view.top + 150, c4.right - 24, view.bottom + 46), fSmallWrap_, kMuted);
+            button(rect(cx, view.top + 150, c4.right - 24, view.top + 188),
+                   mocapFlip_ ? L"Flip camera: on" : L"Flip camera: off", IdCamFlip, false);
+            text(L"Your right hand should get the coral skeleton; if it's teal, click Flip camera. Hands "
+                 L"about an arm's length away. Lower 40% of the picture = the ground: pull your hands down "
+                 L"through it to walk, fast to launch. Pinch = trigger, fist = grip, Space jumps. Card 2 on too.",
+                 rect(cx, view.top + 196, c4.right - 24, view.bottom + 46), fSmallWrap_, kMuted);
         }
         y += camH + 124;
     }

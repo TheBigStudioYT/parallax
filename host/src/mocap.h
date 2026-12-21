@@ -38,6 +38,9 @@ public:
     void hands(Hand out[2]);
     float aspect() const { return aspect_; }  // camera width / height
     float fps() const { return fps_; }
+    // Some webcams send a mirrored picture, which swaps your hands. Flip turns it back
+    // (check: in the preview your right hand should get the coral skeleton).
+    void setFlip(bool f) { flip_ = f; }
     std::wstring status();  // what it's doing, or why it stopped
 
     // A small copy of the latest camera image (BGRA, top-down, not mirrored).
@@ -71,6 +74,7 @@ private:
     int previewW_ = 0, previewH_ = 0;
 
     std::atomic<float> aspect_{4.0f / 3.0f}, fps_{0};
+    std::atomic<bool> flip_{false};
 
     // Worker-thread only.
     std::vector<Track> tracks_;
