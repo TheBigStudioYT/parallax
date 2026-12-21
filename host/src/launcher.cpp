@@ -38,7 +38,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.6.5";
+const wchar_t* kVersion = L"v0.6.6";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -1617,7 +1617,7 @@ void Launcher::drawVr(float x0, float w, float h) {
     std::wstring padNote;
     if (!vr_.running()) padNote = L"Turn the controls on, then touch the touchpad to see your fingers here.";
     else if (!vr_.hasTouchpad()) padNote = L"Touch the touchpad. If nothing shows, this PC has no Precision Touchpad; the keys still work.";
-    else padNote = L"Hands: touch to put the hand on the ground, swipe down to push yourself forward, lift to raise it.";
+    else padNote = L"Hands: touch to put the hand down, swipe down fast to launch forward, lift to raise it. Look up to climb walls.";
     text(padNote, rect(c3.left + 26, pad.bottom + 10, c3.right - 24, pad.bottom + 46), fSmallWrap_, kMuted);
     const float bx = pad.right + 24;
     if (c3.right - bx >= 180) {
@@ -1641,7 +1641,7 @@ void Launcher::drawVr(float x0, float w, float h) {
     D2D1_RECT_F keys = rect(x0, top + y, x0 + w, top + y + 92);
     fill(keys, kPanel, 12);
     text(L"Keys:  Look = arrow keys.  Left hand: Q trigger, A grip, Z and X buttons, Tab menu.  "
-         L"Right hand: E trigger, D grip, C and V buttons, Enter menu.  Esc: SteamVR menu.  R: aim mode (slide to aim, click the touchpad to select).",
+         L"Right hand: E trigger, D grip, C and V buttons, Enter menu.  Esc: SteamVR menu.  R: aim mode (slide to aim, click the touchpad to select).  Space: slam both hands to jump where you look.",
          rect(keys.left + 20, keys.top + 10, keys.right - 20, keys.top + 50), fSmallWrap_, kInk);
     text(L"Try a private lobby first, and check each game's rules: some online games may treat unusual "
          L"controllers as cheating.",

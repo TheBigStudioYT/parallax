@@ -25,6 +25,9 @@ main screen (Alt+Tab to get back to Parallax), and two controllers moved by your
   the lasers land low.
 - keys: arrows look; left hand Q trigger, A grip, Z/X buttons, Tab menu; right hand
   E trigger, D grip, C/V buttons, Enter menu; Esc opens SteamVR's menu (it presses the left menu button).
+- Looking up tilts where the hands land up in front of you, so they touch walls:
+  swipe down to climb. Fast swipes launch you; the game turns hand speed into speed.
+- **Space** slams both hands down and back, launching you toward where you look.
 - **R: aim mode.** The other controls pause; slide anywhere on the touchpad to turn
   the right hand's laser, then click the touchpad to select (R again cancels).
 

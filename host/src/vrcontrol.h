@@ -79,6 +79,7 @@ private:
     std::map<ULONG, Contact> contacts_;
     bool keys_[256] = {};
     std::atomic<bool> aiming_{false};
+    std::atomic<bool> slamRequested_{false};  // Space was pressed
     std::atomic<ULONGLONG> clickUntil_{0};  // the right trigger is held until then
     std::map<HANDLE, Device> devices_;  // UI thread only
     std::atomic<bool> touchpadSeen_{false};

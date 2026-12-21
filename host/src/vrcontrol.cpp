@@ -197,6 +197,7 @@ void VrControl::onRawInput(LPARAM lParam) {
             std::lock_guard<std::mutex> lock(mutex_);
             const bool down = !(in->data.keyboard.Flags & RI_KEY_BREAK);
             if (vk == 'R' && down && !keys_[vk]) aiming_ = !aiming_;  // R toggles aim mode
+            if (vk == VK_SPACE && down && !keys_[vk] && !aiming_) slamRequested_ = true;
             keys_[vk] = down;
         }
     } else if (in->header.dwType == RIM_TYPEMOUSE) {
@@ -228,7 +229,10 @@ void VrControl::write(const vrlink::State& s) {
     shared_->sequence = sequence + 1;  // even: done
 }
 
-constexpr float kHandDownSpeed = 1.5f;  // m/s
+constexpr float kHandDownSpeed = 4.0f;  // m/s
+constexpr float kSlamReachMs = 60.0f;   // Space: hands get into place...
+constexpr float kSlamPushMs = 110.0f;   // ...then push this long
+constexpr float kSlamLength = 1.2f;     // and this far (m)
 
 void VrControl::loop() {
     float yaw = 0, pitch = 0;
@@ -238,6 +242,7 @@ void VrControl::loop() {
     const float headHeight = 1.1f;
     float aimYaw = 0, aimPitch = 0;  // aim mode's turn of the right hand's laser
     bool wasAiming = false;
+    ULONGLONG slamStart = 0, slamUntil = 0;
 
     while (running_) {
         Sleep(4);
@@ -301,10 +306,46 @@ void VrControl::loop() {
             out[2] = -lx * sy + lz * cy;
         };
 
-        // Hands: a finger in a hand's zone puts that hand on the ground under it.
+        // Hands: a finger in a hand's zone puts that hand on the ground under it. Looking
+        // up tilts that "ground" up in front of you, so the hands land on walls to climb.
         const float reach = reach_;
         bool resting[2] = {true, true};
-        for (int h = 0; h < 2; ++h) {
+        const float tilt = std::max(0.0f, pitch);
+        const float ct = std::cos(tilt), st = std::sin(tilt);
+
+        // Space: slam both hands down and back, which launches you toward where you look.
+        if (slamRequested_.exchange(false) && now >= slamUntil) {
+            slamStart = now;
+            slamUntil = now + ULONGLONG(kSlamReachMs + kSlamPushMs);
+        }
+        const bool slamming = now < slamUntil;
+        if (slamming) {
+            // Launch direction: where you look, always with some lift.
+            const float cp = std::cos(pitch), sp = std::sin(pitch);
+            float dir[3] = {-sy * cp, sp + 0.6f, -cy * cp};
+            const float len = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+            for (float& v : dir) v /= len;
+            const float t = float(now - slamStart);
+            for (int h = 0; h < 2; ++h) {
+                float start[3];
+                toWorld(h == 0 ? -0.22f : 0.22f, 0, -0.15f, start);
+                start[1] = headHeight - 0.35f;
+                for (int i = 0; i < 3; ++i) start[i] += dir[i] * 0.25f;
+                float target[3];
+                if (t < kSlamReachMs) {
+                    for (int i = 0; i < 3; ++i) target[i] = start[i];
+                    const float k = std::min(1.0f, 40.0f * dt);
+                    for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * k;
+                } else {
+                    // The push: straight through the ground at a fixed, fast speed.
+                    const float f = std::min(1.0f, (t - kSlamReachMs) / kSlamPushMs);
+                    for (int i = 0; i < 3; ++i) hand[h][i] = start[i] - dir[i] * kSlamLength * reach * f;
+                }
+                resting[h] = false;
+            }
+        }
+
+        for (int h = 0; h < 2 && !slamming; ++h) {
             const Contact* finger = nullptr;
             for (const auto& c : contacts)
                 if (c.second.zone == h) finger = &c.second;
@@ -312,10 +353,14 @@ void VrControl::loop() {
             float speed;
             if (finger) {
                 const float zoneX = finger->x * 3.0f - float(h);  // 0..1 across this hand's zone
-                local[0] = (h == 0 ? -0.3f : 0.3f) + (zoneX - 0.5f) * 0.5f;
-                local[1] = headHeight - handDrop_;  // down to the ground
-                local[2] = (-0.6f + finger->y * 0.8f) * reach;  // top of the pad = forward
-                speed = 30.0f;
+                const float gx = (h == 0 ? -0.3f : 0.3f) + (zoneX - 0.5f) * 0.7f;
+                const float gz = (-0.75f + finger->y * 1.4f) * reach;  // top of the pad = forward
+                const float gy = -handDrop_;                            // below the head
+                // Tilt the ground plane up around the head when looking up.
+                local[0] = gx;
+                local[1] = headHeight + gy * ct - gz * st;
+                local[2] = gy * st + gz * ct;
+                speed = 60.0f;
             } else {
                 // Resting: in front of the chest, pointing where you look (to aim lasers).
                 local[0] = h == 0 ? -0.18f : 0.18f;
@@ -327,14 +372,16 @@ void VrControl::loop() {
             float target[3];
             toWorld(local[0], local[1], local[2], target);
             target[1] = local[1];
-            // Across the ground the hand follows your finger closely. Down, it moves at a
-            // steady speed: a hand that slams into the ground throws you up in the air.
+            // The hand follows your finger closely: fast swipes make fast hands, and the
+            // game turns hand speed into launch speed. Down, it moves at a steady speed so
+            // touching down doesn't throw you up.
             const float k = std::min(1.0f, speed * dt);
             hand[h][0] += (target[0] - hand[h][0]) * k;
             hand[h][2] += (target[2] - hand[h][2]) * k;
             const float dy = target[1] - hand[h][1];
-            if (dy < 0) hand[h][1] += std::max(dy, -kHandDownSpeed * dt);
-            else hand[h][1] += dy * std::min(1.0f, 10.0f * dt);
+            if (dy < 0 && !finger) hand[h][1] += dy * k;
+            else if (dy < 0) hand[h][1] += std::max(dy * k, -kHandDownSpeed * dt);
+            else hand[h][1] += dy * std::min(1.0f, (finger ? speed : 15.0f) * dt);
         }
 
         vrlink::State s = {};

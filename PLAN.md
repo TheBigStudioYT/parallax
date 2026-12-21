@@ -191,6 +191,13 @@ rate). With a 1280x720 window SteamVR showed "Headset Error -202" (compositor no
 fullscreen) and never readied the headset. The launcher compares the installed DLL with
 the one it carries and offers "Update driver" when they differ.
 
+### Later: webcam hand tracking for the virtual headset
+
+Track both hands with a regular webcam so they move the controllers directly, with
+gestures for buttons (pinch = trigger, fist = grip, ...). The touchpad stays as the
+fallback. Webcams are weak at depth and add delay, so it stays only if fast Gorilla
+Tag-style strokes feel right in testing.
+
 ### Phase 5: Usability (ongoing)
 
 - Launcher: add APK → check compatibility → one-click launch.
