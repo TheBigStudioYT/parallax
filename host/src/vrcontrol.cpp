@@ -301,6 +301,7 @@ void VrControl::loop() {
 
         // Buttons. Left hand: Q trigger, A grip, Z = X, X = Y, Tab = menu.
         // Right hand: E trigger, D grip, C = A, V = B, Enter = menu.
+        // Esc = the right hand's system button, which opens SteamVR's dashboard (a pause).
         auto& L = s.hands[0];
         auto& R = s.hands[1];
         if (keys['Q']) L.buttons |= vrlink::kTrigger;
@@ -312,7 +313,7 @@ void VrControl::loop() {
         if (keys['D']) R.buttons |= vrlink::kGrip;
         if (keys['C']) R.buttons |= vrlink::kPrimary;
         if (keys['V']) R.buttons |= vrlink::kSecondary;
-        if (keys[VK_RETURN]) R.buttons |= vrlink::kMenu;
+        if (keys[VK_RETURN] || keys[VK_ESCAPE]) R.buttons |= vrlink::kMenu;
         s.launcherTick = now;
         write(s);
     }

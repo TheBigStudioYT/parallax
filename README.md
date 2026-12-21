@@ -19,7 +19,7 @@ main screen (Alt+Tab to get back to Parallax), and two controllers moved by your
 - middle third: right hand, the same way.
 - right third: look around.
 - keys: arrows look; left hand Q trigger, A grip, Z/X buttons, Tab menu; right hand
-  E trigger, D grip, C/V buttons, Enter menu.
+  E trigger, D grip, C/V buttons, Enter menu; Esc opens SteamVR's dashboard.
 
 Needs SteamVR (free on Steam) and, for the touchpad, a Precision Touchpad. Keep
 Parallax open (minimized is fine) with the controls on while playing. Games are
