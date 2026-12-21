@@ -22,7 +22,9 @@ main screen (Alt+Tab to get back to Parallax), and two controllers moved by your
   its laser can aim at menus: look at a button and press E. Raise **Laser tilt** if
   the lasers land low.
 - keys: arrows look; left hand Q trigger, A grip, Z/X buttons, Tab menu; right hand
-  E trigger, D grip, C/V buttons, Enter menu; Esc opens SteamVR's dashboard.
+  E trigger, D grip, C/V buttons, Enter menu; Esc opens SteamVR's menu (it presses the left menu button).
+- **R: aim mode.** The other controls pause; slide anywhere on the touchpad to turn
+  the right hand's laser, then click the touchpad to select (R again cancels).
 
 Needs SteamVR (free on Steam) and, for the touchpad, a Precision Touchpad. Keep
 Parallax open (minimized is fine) with the controls on while playing. Games are

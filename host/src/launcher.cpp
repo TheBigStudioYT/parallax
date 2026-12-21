@@ -38,7 +38,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.6.3";
+const wchar_t* kVersion = L"v0.6.4";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -1567,6 +1567,9 @@ void Launcher::drawVr(float x0, float w, float h) {
     UINT32 controlAccent = kCoral;
     if (!vr_.running()) {
         controlText = L"Off. Turn on before playing; keep Parallax open (minimized is fine).";
+    } else if (vr_.aiming()) {
+        controlText = L"Aim mode: slide on the touchpad to turn the right laser, click the touchpad to select. R cancels.";
+        controlAccent = 0xF4B942;
     } else if (vr_.driverConnected()) {
         controlText = L"On, and SteamVR is connected. Your touchpad and keys now move the headset and hands.";
         controlAccent = kTeal;
@@ -1623,7 +1626,7 @@ void Launcher::drawVr(float x0, float w, float h) {
     D2D1_RECT_F keys = rect(x0, top + y, x0 + w, top + y + 92);
     fill(keys, kPanel, 12);
     text(L"Keys:  Look = arrow keys.  Left hand: Q trigger, A grip, Z and X buttons, Tab menu.  "
-         L"Right hand: E trigger, D grip, C and V buttons, Enter menu.  Esc: SteamVR menu.",
+         L"Right hand: E trigger, D grip, C and V buttons, Enter menu.  Esc: SteamVR menu.  R: aim mode (slide to aim, click the touchpad to select).",
          rect(keys.left + 20, keys.top + 10, keys.right - 20, keys.top + 50), fSmallWrap_, kInk);
     text(L"Try a private lobby first, and check each game's rules: some online games may treat unusual "
          L"controllers as cheating.",

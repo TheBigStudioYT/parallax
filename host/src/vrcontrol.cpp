@@ -46,11 +46,13 @@ bool VrControl::start(HWND hwnd) {
                 MapViewOfFile(mapping_, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(vrlink::State)));
         if (!shared_) return false;
     }
-    RAWINPUTDEVICE devices[2] = {
+    RAWINPUTDEVICE devices[3] = {
         {kPageDigitizer, kUsageTouchpad, RIDEV_INPUTSINK, hwnd},
         {kPageGeneric, 0x06, RIDEV_INPUTSINK, hwnd},  // keyboard
+        {kPageGeneric, 0x02, RIDEV_INPUTSINK, hwnd},  // mouse: a touchpad click arrives as a left click
     };
-    if (!RegisterRawInputDevices(devices, 2, sizeof(RAWINPUTDEVICE))) return false;
+    if (!RegisterRawInputDevices(devices, 3, sizeof(RAWINPUTDEVICE))) return false;
+    aiming_ = false;
     running_ = true;
     thread_ = std::thread([this] { loop(); });
     return true;
@@ -60,11 +62,13 @@ void VrControl::stop() {
     if (!running_) return;
     running_ = false;
     if (thread_.joinable()) thread_.join();
-    RAWINPUTDEVICE devices[2] = {
+    RAWINPUTDEVICE devices[3] = {
         {kPageDigitizer, kUsageTouchpad, RIDEV_REMOVE, nullptr},
         {kPageGeneric, 0x06, RIDEV_REMOVE, nullptr},
+        {kPageGeneric, 0x02, RIDEV_REMOVE, nullptr},
     };
-    RegisterRawInputDevices(devices, 2, sizeof(RAWINPUTDEVICE));
+    RegisterRawInputDevices(devices, 3, sizeof(RAWINPUTDEVICE));
+    aiming_ = false;
     if (shared_) {
         shared_->active = 0;
         UnmapViewOfFile(shared_);
@@ -191,7 +195,16 @@ void VrControl::onRawInput(LPARAM lParam) {
         USHORT vk = in->data.keyboard.VKey;
         if (vk < 256) {
             std::lock_guard<std::mutex> lock(mutex_);
-            keys_[vk] = !(in->data.keyboard.Flags & RI_KEY_BREAK);
+            const bool down = !(in->data.keyboard.Flags & RI_KEY_BREAK);
+            if (vk == 'R' && down && !keys_[vk]) aiming_ = !aiming_;  // R toggles aim mode
+            keys_[vk] = down;
+        }
+    } else if (in->header.dwType == RIM_TYPEMOUSE) {
+        // A click (touchpad press or tap) in aim mode selects: pull the right trigger
+        // briefly and leave aim mode.
+        if (aiming_ && (in->data.mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN)) {
+            clickUntil_ = GetTickCount64() + 150;
+            aiming_ = false;
         }
     } else if (in->header.dwType == RIM_TYPEHID) {
         const RAWHID& hid = in->data.hid;
@@ -221,6 +234,8 @@ void VrControl::loop() {
     std::map<ULONG, Contact> lastContacts;
     ULONGLONG last = GetTickCount64();
     const float headHeight = 1.1f;
+    float aimYaw = 0, aimPitch = 0;  // aim mode's turn of the right hand's laser
+    bool wasAiming = false;
 
     while (running_) {
         Sleep(4);
@@ -239,6 +254,27 @@ void VrControl::loop() {
             std::memcpy(keys, keys_, sizeof(keys));
         }
 
+        // Aim mode: any finger turns the right hand's laser; everything else pauses.
+        const bool aiming = aiming_;
+        const bool clicking = now < clickUntil_;
+        if (aiming && !wasAiming) aimYaw = aimPitch = 0;
+        wasAiming = aiming;
+        if (aiming || clicking) {
+            for (const auto& c : aiming ? contacts : std::map<ULONG, Contact>{}) {
+                auto prev = lastContacts.find(c.first);
+                if (prev == lastContacts.end()) continue;
+                aimYaw -= (c.second.x - prev->second.x) * 2.5f * lookSpeed_;
+                aimPitch -= (c.second.y - prev->second.y) * 1.6f * lookSpeed_;
+            }
+            aimYaw = std::clamp(aimYaw, -1.4f, 1.4f);
+            aimPitch = std::clamp(aimPitch, -1.2f, 1.2f);
+            lastContacts = contacts;
+            contacts.clear();
+            std::memset(keys, 0, sizeof(keys));
+        } else {
+            aimYaw = aimPitch = 0;
+        }
+
         // Look: drag in the right third, or the arrow keys.
         const float look = lookSpeed_;
         for (const auto& c : contacts) {
@@ -253,7 +289,7 @@ void VrControl::loop() {
         if (keys[VK_UP]) pitch += 1.5f * look * dt;
         if (keys[VK_DOWN]) pitch -= 1.5f * look * dt;
         pitch = std::clamp(pitch, -1.3f, 1.3f);
-        lastContacts = contacts;
+        if (!aiming && !clicking) lastContacts = contacts;
 
         const Quat bodyYaw = yawQ(yaw);
         const float cy = std::cos(yaw), sy = std::sin(yaw);
@@ -309,28 +345,34 @@ void VrControl::loop() {
             if (resting[h]) {
                 const float d[3] = {gaze[0] - hand[h][0], gaze[1] - hand[h][1], gaze[2] - hand[h][2]};
                 const float flat = std::sqrt(d[0] * d[0] + d[2] * d[2]);
-                const float aimYaw = std::atan2(-d[0], -d[2]);
-                const float aimPitch = std::atan2(d[1], flat);
-                rot = mul(yawQ(aimYaw), pitchQ(aimPitch + aimTilt_));
+                float yawA = std::atan2(-d[0], -d[2]);
+                float pitchA = std::atan2(d[1], flat) + aimTilt_;
+                if (h == 1) {  // aim mode turns the right hand's laser
+                    yawA += aimYaw;
+                    pitchA += aimPitch;
+                }
+                rot = mul(yawQ(yawA), pitchQ(pitchA));
             }
             setPose(s.hands[h].pose, hand[h], rot);
         }
 
         // Buttons. Left hand: Q trigger, A grip, Z = X, X = Y, Tab = menu.
         // Right hand: E trigger, D grip, C = A, V = B, Enter = menu.
-        // Esc = the right hand's system button, which opens SteamVR's dashboard (a pause).
+        // Esc = the left menu button too: on Touch controllers that opens SteamVR's menu.
+        // Clicking the touchpad in aim mode pulls the right trigger.
         auto& L = s.hands[0];
         auto& R = s.hands[1];
         if (keys['Q']) L.buttons |= vrlink::kTrigger;
         if (keys['A']) L.buttons |= vrlink::kGrip;
         if (keys['Z']) L.buttons |= vrlink::kPrimary;
         if (keys['X']) L.buttons |= vrlink::kSecondary;
-        if (keys[VK_TAB]) L.buttons |= vrlink::kMenu;
+        if (keys[VK_TAB] || keys[VK_ESCAPE]) L.buttons |= vrlink::kMenu;
         if (keys['E']) R.buttons |= vrlink::kTrigger;
         if (keys['D']) R.buttons |= vrlink::kGrip;
         if (keys['C']) R.buttons |= vrlink::kPrimary;
         if (keys['V']) R.buttons |= vrlink::kSecondary;
-        if (keys[VK_RETURN] || keys[VK_ESCAPE]) R.buttons |= vrlink::kMenu;
+        if (keys[VK_RETURN]) R.buttons |= vrlink::kMenu;
+        if (clicking) R.buttons |= vrlink::kTrigger;
         s.launcherTick = now;
         write(s);
     }

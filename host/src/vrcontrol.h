@@ -8,6 +8,10 @@
 //   middle third = right hand, the same way.
 //   right third  = look around (slide to turn and look up or down).
 //
+// Aim mode (R): the other controls pause and sliding anywhere on the touchpad turns
+// the right hand's laser. Clicking the touchpad pulls the right trigger (selects) and
+// leaves aim mode. R again leaves without selecting.
+//
 // Input arrives as raw input with RIDEV_INPUTSINK, so it works while the game's window
 // has the focus.
 #pragma once
@@ -33,6 +37,8 @@ public:
 
     bool hasTouchpad() const { return touchpadSeen_; }
     bool driverConnected() const;  // SteamVR's driver read the poses recently
+
+    bool aiming() const { return aiming_; }
 
     // For the launcher's live view.
     struct Finger { float x, y; int zone; };  // 0..1 across the pad; zone 0/1/2
@@ -69,6 +75,8 @@ private:
     std::mutex mutex_;                  // guards contacts_ and keys_
     std::map<ULONG, Contact> contacts_;
     bool keys_[256] = {};
+    std::atomic<bool> aiming_{false};
+    std::atomic<ULONGLONG> clickUntil_{0};  // the right trigger is held until then
     std::map<HANDLE, Device> devices_;  // UI thread only
     std::atomic<bool> touchpadSeen_{false};
 
