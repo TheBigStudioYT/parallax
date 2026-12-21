@@ -101,7 +101,7 @@ Order of work comes from the R4 frequency table. Likely early wins:
 | Extension(s) | Plan |
 |---|---|
 | `XR_EXT_hand_tracking`, `XR_FB_hand_tracking_aim/mesh/capsules` | From PC hand tracking (Index knuckles, Leap/Ultraleap) or synthesized from controllers |
-| `XR_FB_passthrough` | Desktop: solid color or virtual room. VR: the host headset's passthrough if available, else a virtual room |
+| `XR_FB_passthrough` | **v1 (decided): stub.** Report passthrough as available and draw a solid color (black by default) where it would appear. Apps asking for raw camera frames get a blank feed. Later: virtual room, or the host headset's own passthrough if available |
 | `XR_FB_scene`, `XR_FB_spatial_entity*` | A user-configurable fake room (walls, floor, desk), saved per setup |
 | `XR_FB_body_tracking`, `XR_META_body_tracking_full_body` | Driven by the mocap hub (Phase 4); estimated from head and hands until then |
 | `XR_META_performance_metrics`, misc. | Plausible values or no-op |
