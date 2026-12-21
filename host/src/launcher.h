@@ -36,11 +36,12 @@ public:
     bool animating() const;
 
 private:
-    enum Page { PageLibrary, PageSettings };
+    enum Page { PageLibrary, PageStore, PageSettings };
     enum Id {
         IdNone = 0,
-        IdNavLibrary, IdNavSettings, IdOpenFolder, IdAddApk,
+        IdNavLibrary, IdNavStore, IdNavSettings, IdOpenFolder, IdAddApk,
         IdSetPassthrough, IdSetRoom, IdSetControls, IdSetFolder, IdSetAbout,
+        IdStore = 500,  // IdStore + index into the store list
         IdApp = 1000,  // IdApp + index into apps_
     };
     struct Hit { D2D1_RECT_F rect; int id; };
@@ -52,6 +53,7 @@ private:
 
     void drawSidebar(float h);
     void drawLibrary(float x0, float w, float h);
+    void drawStore(float x0, float w, float h);
     void drawSettings(float x0, float w, float h);
     void drawToast(float w, float h);
 
@@ -104,6 +106,7 @@ private:
     std::wstring fontFamily_ = L"Segoe UI";
     IDWriteTextFormat* fLogo_ = nullptr;
     IDWriteTextFormat* fTitle_ = nullptr;
+    IDWriteTextFormat* fHeading_ = nullptr;
     IDWriteTextFormat* fBody_ = nullptr;
     IDWriteTextFormat* fBodyStrong_ = nullptr;
     IDWriteTextFormat* fBodyCenter_ = nullptr;

@@ -36,8 +36,37 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.2.0";
+const wchar_t* kVersion = L"v0.3.0";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
+
+// The Store page: official places to get VR games. Parallax only opens them in the
+// person's own web browser; it never downloads anything from them.
+struct StoreLink {
+    const wchar_t* name;
+    const wchar_t* about;
+    const wchar_t* withParallax;
+    const wchar_t* url;
+    UINT32 color;
+};
+const StoreLink kStores[] = {
+    {L"Meta Horizon Store",
+     L"The official store for Quest games and apps, free and paid. Games you get here install to your Quest headset.",
+     L"With Parallax: install the game on your Quest, then add its APK to your Library.",
+     L"https://www.meta.com/experiences/", 0x3A86FF},
+    {L"Steam VR games",
+     L"PC VR games for Windows. They don't need Parallax: they run on your PC through SteamVR with a PC VR headset.",
+     L"With Parallax: nothing to add. Play them straight from Steam.",
+     L"https://store.steampowered.com/vr/", 0x7A6FF0},
+    {L"itch.io: Quest games",
+     L"Indie games, many free. Some developers offer the Quest APK as a direct download on the game's page.",
+     L"With Parallax: download the APK the developer offers, then drag it into your Library.",
+     L"https://itch.io/games/tag-oculus-quest", 0xFF6B57},
+    {L"SideQuest",
+     L"A community store of Quest apps, demos and early-access games from independent developers.",
+     L"With Parallax: install through SideQuest, then add the APK you own to your Library.",
+     L"https://sidequestvr.com/", 0x2EC4B6},
+};
+constexpr int kStoreCount = sizeof(kStores) / sizeof(kStores[0]);
 
 template <class T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
@@ -83,6 +112,7 @@ bool Launcher::init(HWND hwnd) {
 
     fLogo_       = makeFormat(22, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     fTitle_      = makeFormat(32, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+    fHeading_    = makeFormat(20, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     fBody_       = makeFormat(15, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
     fBodyStrong_ = makeFormat(15, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     fBodyCenter_ = makeFormat(15, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -361,6 +391,7 @@ void Launcher::paint() {
     const float contentW = std::max(0.0f, w - x0 - kPad);
     target_->PushAxisAlignedClip(rect(kSidebarW, 0, w, h), D2D1_ANTIALIAS_MODE_ALIASED);
     if (page_ == PageLibrary) drawLibrary(x0, contentW, h);
+    else if (page_ == PageStore) drawStore(x0, contentW, h);
     else drawSettings(x0, contentW, h);
     target_->PopAxisAlignedClip();
 
@@ -387,6 +418,7 @@ void Launcher::drawSidebar(float h) {
     struct Nav { const wchar_t* label; Page page; int id; };
     const Nav items[] = {
         {L"Library", PageLibrary, IdNavLibrary},
+        {L"Store", PageStore, IdNavStore},
         {L"Settings", PageSettings, IdNavSettings},
     };
     float y = 96;
@@ -467,6 +499,43 @@ void Launcher::drawLibrary(float x0, float w, float h) {
         bottom += 70;
     }
     maxScroll_ = std::max(0.0f, bottom + kPad - h);
+}
+
+void Launcher::drawStore(float x0, float w, float h) {
+    const float top = -scroll_;
+    text(L"Store", rect(x0, top + 28, x0 + w - 140, top + 76), fTitle_, kInk);
+    text(clockText(), rect(x0 + w - 140, top + 28, x0 + w, top + 76), fBodyRight_, kMuted);
+    text(L"Get games the official way. Each one opens in your web browser.",
+         rect(x0, top + 76, x0 + w, top + 108), fBody_, kMuted);
+
+    const int cols = w >= 760 ? 2 : 1;
+    const float cardW = (w - (cols - 1) * kGap) / cols, cardH = 196;
+    for (int i = 0; i < kStoreCount; ++i) {
+        const StoreLink& st = kStores[i];
+        const int id = IdStore + i;
+        const bool hot = hover_ == id;
+        float cx = x0 + (i % cols) * (cardW + kGap);
+        float cy = top + kGridTop + (i / cols) * (cardH + kGap);
+        D2D1_RECT_F r = rect(cx, cy, cx + cardW, cy + cardH);
+        fill(r, hot ? kPanelHover : kPanel, 14);
+        fill(rect(r.left + 20, r.top + 24, r.left + 34, r.top + 38), st.color, 4);
+        text(st.name, rect(r.left + 46, r.top + 14, r.right - 20, r.top + 48), fHeading_, kInk);
+        text(st.about, rect(r.left + 20, r.top + 52, r.right - 20, r.top + 100), fSmallWrap_, kMuted);
+        text(st.withParallax, rect(r.left + 20, r.top + 100, r.right - 20, r.top + 140), fSmallWrap_, kTeal);
+        D2D1_RECT_F b = rect(r.right - 196, r.bottom - 52, r.right - 16, r.bottom - 16);
+        fill(b, hot ? kTeal : kBg, 18);
+        text(L"Open in browser", b, fBodyCenter_, hot ? 0x0E1116 : kInk);
+        addHit(r, id);
+    }
+
+    const int rows = (kStoreCount + cols - 1) / cols;
+    float bottom = kGridTop + rows * (cardH + kGap);
+    D2D1_RECT_F note = rect(x0, top + bottom, x0 + std::min(w, 700.0f), top + bottom + 48);
+    fill(note, kPanel, 12);
+    text(L"Parallax never downloads games from stores. Get them officially, then add the APKs you own "
+         L"to your Library.",
+         rect(note.left + 16, note.top, note.right - 16, note.bottom), fSmallWrap_, kMuted);
+    maxScroll_ = std::max(0.0f, bottom + 48 + kPad - h);
 }
 
 void Launcher::drawSettings(float x0, float w, float h) {
@@ -584,9 +653,20 @@ void Launcher::onCommand(int id, bool rightButton) {
         return;
     }
 
+    if (id >= IdStore && id < IdStore + kStoreCount) {
+        const StoreLink& st = kStores[id - IdStore];
+        ShellExecuteW(hwnd_, L"open", st.url, nullptr, nullptr, SW_SHOWNORMAL);
+        showToast(std::wstring(L"Opened ") + st.name + L" in your browser.");
+        return;
+    }
+
     switch (id) {
     case IdNavLibrary:
         page_ = PageLibrary;
+        scroll_ = 0;
+        break;
+    case IdNavStore:
+        page_ = PageStore;
         scroll_ = 0;
         break;
     case IdNavSettings:
