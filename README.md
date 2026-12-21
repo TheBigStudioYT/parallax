@@ -81,6 +81,10 @@ the small sync button on its rail until the lights run); Parallax finds them by 
 - Lay them down for a second now and then (between rounds): that's when they relearn
   their gyro offset. **Auto-centre** (card 5, on by default) slowly eases each Joy-Con's
   heading back to straight ahead, so the small creep every gyro has doesn't build up.
+- **Settings…** in card 5: type how many seconds auto-centre takes (0 = off) and its top
+  speed, type the laser angle, and invert turn (left/right), tilt (up/down) or twist.
+- A Joy-Con that stays connected but stops sending motion (a Bluetooth hiccup) is closed
+  and reopened after 4 s; card 5 says "not sending, reconnecting" meanwhile.
 - Each Joy-Con checks its own turning directions against gravity. If one ever turns the
   wrong way, tilt and twist it up, down and sideways for a few seconds, then press
   Capture / Home.

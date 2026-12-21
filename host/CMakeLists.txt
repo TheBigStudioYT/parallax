@@ -6,6 +6,7 @@ endif()
 add_executable(parallax-host WIN32
   src/main.cpp
   src/launcher.cpp
+  src/joydialog.cpp
   src/library.cpp
   src/quest.cpp
   src/proc.cpp

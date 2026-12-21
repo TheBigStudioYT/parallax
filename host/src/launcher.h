@@ -17,6 +17,7 @@
 #include "android.h"
 #include "apkinfo.h"
 #include "joycon.h"
+#include "joydialog.h"
 #include "library.h"
 #include "mocap.h"
 #include "quest.h"
@@ -58,7 +59,7 @@ private:
         IdImportTile, IdImportAction, IdImportRefresh, IdImportHelp,
         IdPlayAction, IdPlayStop, IdPlayBack,
         IdNavVr, IdVrDriver, IdVrToggle, IdVrLook, IdVrReach, IdVrAim, IdVrDrop,
-        IdCamToggle, IdCamPick, IdCamGain, IdCamFlip, IdCamSharp, IdJoyRecenter, IdJoyAim, IdJoyAuto,
+        IdCamToggle, IdCamPick, IdCamGain, IdCamFlip, IdCamSharp, IdJoyRecenter, IdJoyAim, IdJoySettings,
         IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
         IdApp = 1000,  // IdApp + index into apps_
@@ -149,6 +150,7 @@ private:
 
     void loadSettings();
     void saveSettings();
+    void applyJoySettings();
 
     HWND hwnd_ = nullptr;
     UINT dpi_ = 96;
@@ -210,7 +212,7 @@ private:
     int mocapCamera_ = 0;
     int mocapGain_ = 2;  // index into kMocapGains
     bool mocapFlip_ = false, mocapSharp_ = false;
-    bool joyAuto_ = true;            // Joy-Cons: ease the heading back to forward
+    JoySettings joySet_;             // Joy-Cons: auto-centre, laser angle, invert
     bool vrHaveSteamVr_ = false, vrInstalled_ = false, vrOutdated_ = false, vrSteamRunning_ = false;
     int vrLook_ = 2, vrReach_ = 2;  // indexes into kVrSpeeds
     int vrAim_ = 2;                  // index into kVrAimTilts

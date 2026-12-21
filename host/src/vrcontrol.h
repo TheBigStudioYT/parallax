@@ -56,8 +56,12 @@ public:
     // undo the angle SteamVR's Touch profile adds. SR raises it and SL lowers it in game.
     void setJoyAim(int deg) { joyAim_ = std::clamp(deg, kJoyAimMin, kJoyAimMax); }
     int joyAim() const { return joyAim_; }
-    // Joy-Cons: slowly ease each one's heading back to straight ahead (undoes gyro creep).
-    void setJoyAutoCenter(bool on) { joyAutoCenter_ = on; }
+    // Joy-Cons: ease each one's heading back to straight ahead (undoes gyro creep).
+    // `seconds` is how long it takes to come most of the way back (0 = off); `maxSpeed`
+    // caps the pull in degrees a second.
+    void setJoyAutoCenter(float seconds, float maxSpeed) { joyCenterTime_ = seconds, joyCenterMax_ = maxSpeed; }
+    // Joy-Cons: reverse turning left/right, tilting up/down, or twisting.
+    void setJoyInvert(bool turn, bool tilt, bool twist) { joyInvTurn_ = turn, joyInvTilt_ = tilt, joyInvTwist_ = twist; }
     static constexpr int kJoyAimMin = -60, kJoyAimMax = 90;
     // How far below your head a hand goes when you touch its zone (metres). Games like
     // Gorilla Tag hold your body up on your hands, so this is roughly how high you stand.
@@ -114,6 +118,7 @@ private:
     std::atomic<bool> recenterRequested_{false};
     std::atomic<float> mocapGain_{1.0f};
     std::atomic<int> joyAim_{20};
-    std::atomic<bool> joyAutoCenter_{true};
+    std::atomic<float> joyCenterTime_{25.0f}, joyCenterMax_{10.0f};
+    std::atomic<bool> joyInvTurn_{false}, joyInvTilt_{false}, joyInvTwist_{false};
     std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f}, aimTilt_{0.0f}, handDrop_{0.55f};
 };

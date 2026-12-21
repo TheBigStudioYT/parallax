@@ -492,18 +492,38 @@ void VrControl::loop() {
                     jcYaw[h] = -std::atan2(-f[0], -f[2]);  // turn its heading to straight ahead
                     jcCentered[h] = true;
                 }
-                if (joyAutoCenter_) {
+                if (const float tc = joyCenterTime_; tc > 0) {
                     // Auto-centre: the gyro's heading always creeps a little (nothing can
                     // check it), and in play you point around straight ahead, so ease the
-                    // heading back toward forward, about 1/25 of the way each second.
+                    // heading back toward forward (1/tc of the way a second, capped).
                     // Quick reaches sideways barely move; holding sideways recentres slowly.
                     const float fwd[3] = {0, 0, -1};
                     float f[3];
                     rotate(mul(yawQ(jcYaw[h]), raw), fwd, f);
                     const float flat = std::sqrt(f[0] * f[0] + f[2] * f[2]);
-                    if (flat > 0.5f) jcYaw[h] -= std::atan2(-f[0], -f[2]) * flat * dt / 25.0f;
+                    if (flat > 0.5f) {
+                        const float cap = joyCenterMax_ * 3.14159265f / 180.0f * dt;
+                        jcYaw[h] -= std::clamp(std::atan2(-f[0], -f[2]) * flat * dt / tc, -cap, cap);
+                    }
                 }
-                jcRot[h] = mul(bodyYaw, mul(yawQ(jcYaw[h]), raw));
+                if (!std::isfinite(jcYaw[h])) jcYaw[h] = 0;
+                Quat rel = mul(yawQ(jcYaw[h]), raw);
+                if (joyInvTurn_ || joyInvTilt_ || joyInvTwist_) {
+                    // Split into turn, then tilt, then twist; reverse the chosen ones.
+                    const float fwd[3] = {0, 0, -1};
+                    float f[3];
+                    rotate(rel, fwd, f);
+                    float yawA = std::atan2(-f[0], -f[2]);
+                    float pitchA = std::asin(std::clamp(f[1], -1.0f, 1.0f));
+                    const Quat base = mul(yawQ(yawA), pitchQ(pitchA));
+                    const Quat twist = mul({base.w, -base.x, -base.y, -base.z}, rel);  // about z
+                    float rollA = 2 * std::atan2(twist.z, twist.w);
+                    if (joyInvTurn_) yawA = -yawA;
+                    if (joyInvTilt_) pitchA = -pitchA;
+                    if (joyInvTwist_) rollA = -rollA;
+                    rel = mul(mul(yawQ(yawA), pitchQ(pitchA)), Quat{std::cos(rollA / 2), 0, 0, std::sin(rollA / 2)});
+                }
+                jcRot[h] = mul(bodyYaw, rel);
                 // Playing? A button, the stick, or a turn of more than about 2 degrees.
                 const float dot = std::fabs(raw.w * jcLastRaw[h].w + raw.x * jcLastRaw[h].x +
                                             raw.y * jcLastRaw[h].y + raw.z * jcLastRaw[h].z);

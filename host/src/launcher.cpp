@@ -38,7 +38,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.8.4";
+const wchar_t* kVersion = L"v0.8.5";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -816,10 +816,13 @@ void Launcher::onCommand(int id, bool rightButton) {
         saveSettings();
         break;
     }
-    case IdJoyAuto:
-        joyAuto_ = !joyAuto_;
-        vr_.setJoyAutoCenter(joyAuto_);
-        saveSettings();
+    case IdJoySettings:
+        joySet_.laserAngle = vr_.joyAim();  // SR / SL may have changed it
+        if (editJoySettings(hwnd_, joySet_)) {
+            applyJoySettings();
+            saveSettings();
+            showToast(L"Joy-Con settings saved.");
+        }
         break;
     case IdJoyRecenter:
         vr_.recenter();
@@ -998,10 +1001,33 @@ void Launcher::loadSettings() {
     mocap_.setSharp(mocapSharp_);
     vr_.setMocap(&mocap_);
     vr_.setJoyAim(int(GetPrivateProfileIntW(L"JoyCon", L"Aim", 20, library::settingsFile().c_str())));
-    joyAuto_ = GetPrivateProfileIntW(L"JoyCon", L"AutoCenter", 1, library::settingsFile().c_str()) != 0;
-    vr_.setJoyAutoCenter(joyAuto_);
+    {
+        const std::wstring file = library::settingsFile();
+        auto readF = [&](const wchar_t* key, float def) {
+            wchar_t b[32] = {};
+            GetPrivateProfileStringW(L"JoyCon", key, L"", b, 32, file.c_str());
+            wchar_t* end = nullptr;
+            const float v = std::wcstof(b, &end);
+            return end == b ? def : v;
+        };
+        // v0.8.4 had only an on/off switch.
+        const bool autoOn = GetPrivateProfileIntW(L"JoyCon", L"AutoCenter", 1, file.c_str()) != 0;
+        joySet_.centerTime = std::clamp(readF(L"CenterTime", autoOn ? 25.0f : 0.0f), 0.0f, 600.0f);
+        joySet_.centerMax = std::clamp(readF(L"CenterMax", 10.0f), 0.0f, 180.0f);
+        joySet_.laserAngle = vr_.joyAim();
+        joySet_.invTurn = GetPrivateProfileIntW(L"JoyCon", L"InvertTurn", 0, file.c_str()) != 0;
+        joySet_.invTilt = GetPrivateProfileIntW(L"JoyCon", L"InvertTilt", 0, file.c_str()) != 0;
+        joySet_.invTwist = GetPrivateProfileIntW(L"JoyCon", L"InvertTwist", 0, file.c_str()) != 0;
+        applyJoySettings();
+    }
     vr_.setJoyCons(&joycons_);
     joycons_.start();  // looks for paired Joy-Cons every few seconds
+}
+
+void Launcher::applyJoySettings() {
+    vr_.setJoyAutoCenter(joySet_.centerTime, joySet_.centerMax);
+    vr_.setJoyAim(joySet_.laserAngle);
+    vr_.setJoyInvert(joySet_.invTurn, joySet_.invTilt, joySet_.invTwist);
 }
 
 void Launcher::saveSettings() {
@@ -1015,7 +1041,18 @@ void Launcher::saveSettings() {
     WritePrivateProfileStringW(L"Webcam", L"Camera", std::to_wstring(mocapCamera_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Webcam", L"Gain", std::to_wstring(mocapGain_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Webcam", L"Flip", mocapFlip_ ? L"1" : L"0", library::settingsFile().c_str());
-    WritePrivateProfileStringW(L"JoyCon", L"AutoCenter", joyAuto_ ? L"1" : L"0", library::settingsFile().c_str());
+    {
+        const std::wstring file = library::settingsFile();
+        wchar_t b[32];
+        swprintf(b, 32, L"%g", joySet_.centerTime);
+        WritePrivateProfileStringW(L"JoyCon", L"CenterTime", b, file.c_str());
+        swprintf(b, 32, L"%g", joySet_.centerMax);
+        WritePrivateProfileStringW(L"JoyCon", L"CenterMax", b, file.c_str());
+        WritePrivateProfileStringW(L"JoyCon", L"AutoCenter", nullptr, file.c_str());  // replaced by CenterTime
+        WritePrivateProfileStringW(L"JoyCon", L"InvertTurn", joySet_.invTurn ? L"1" : L"0", file.c_str());
+        WritePrivateProfileStringW(L"JoyCon", L"InvertTilt", joySet_.invTilt ? L"1" : L"0", file.c_str());
+        WritePrivateProfileStringW(L"JoyCon", L"InvertTwist", joySet_.invTwist ? L"1" : L"0", file.c_str());
+    }
     WritePrivateProfileStringW(L"JoyCon", L"Aim", std::to_wstring(vr_.joyAim()).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Webcam", L"Sharp", mocapSharp_ ? L"1" : L"0", library::settingsFile().c_str());
 }
@@ -1815,6 +1852,8 @@ void Launcher::drawVr(float x0, float w, float h) {
         text(L"5.  Joy-Cons (motion controllers)", rect(c5.left + 26, c5.top + 14, c5.right - 220, c5.top + 44), fHeading_, kInk);
         auto line = [](const wchar_t* name, const JoyCons::State& st) {
             if (!st.connected) return std::wstring(name) + L": not connected";
+            if (GetTickCount64() > st.time + 1000)  // open, but no motion data: it reconnects itself
+                return std::wstring(name) + L": not sending, reconnecting\u2026";
             return std::wstring(name) + L": connected, battery " + std::to_wstring(st.battery * 25) + L"%";
         };
         text(line(L"Left Joy-Con", L) + L"\n" + line(L"Right Joy-Con", R),
@@ -1822,15 +1861,14 @@ void Launcher::drawVr(float x0, float w, float h) {
         text(L"Pair each one in Windows Settings > Bluetooth > Add device (hold the small button on its side "
              L"rail until the lights run). Hold them like remotes: top end (ZL/ZR) forward, buttons up. The "
              L"laser comes out of the top end: if it's off in game, tap SR (up) or SL (down) on the side rail "
-             L"until it lines up. Lay them down for a second now and then: they relearn their gyro. ZL/ZR "
-             L"trigger, L/R grip, Capture/Home recentre. Card 2 must be on.",
+             L"until it lines up. Lay them down for a second now and then: they relearn their gyro. Settings: "
+             L"invert, auto-centre. ZL/ZR trigger, L/R grip, Capture/Home recentre. Card 2 must be on.",
              rect(c5.left + 26, c5.top + 94, c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
         button(rect(c5.right - 196, c5.top + 28, c5.right - 24, c5.top + 66), L"Recenter", IdJoyRecenter, false);
         wchar_t jaim[64];
         swprintf(jaim, 64, L"Laser angle %d\u00B0", vr_.joyAim());
         button(rect(c5.right - 196, c5.top + 76, c5.right - 24, c5.top + 114), jaim, IdJoyAim, false);
-        button(rect(c5.right - 196, c5.top + 124, c5.right - 24, c5.top + 162),
-               joyAuto_ ? L"Auto-centre: on" : L"Auto-centre: off", IdJoyAuto, false);
+        button(rect(c5.right - 196, c5.top + 124, c5.right - 24, c5.top + 162), L"Settings\u2026", IdJoySettings, false);
         y += 188;
     }
 

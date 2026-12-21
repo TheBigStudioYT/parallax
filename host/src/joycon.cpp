@@ -250,7 +250,7 @@ void JoyCons::readLoop(Device* d) {
     std::vector<uint8_t> buf(std::max<USHORT>(d->inLen, 64));
     OVERLAPPED ov{};
     ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    ULONGLONG lastFull = GetTickCount64();
+    ULONGLONG lastFull = GetTickCount64(), lastReport = GetTickCount64();
     while (running_ && d->alive) {
         ResetEvent(ov.hEvent);
         DWORD got = 0;
@@ -262,11 +262,14 @@ void JoyCons::readLoop(Device* d) {
         } else if (GetOverlappedResult(d->handle, &ov, &got, FALSE) && got) {
             if (buf[0] == 0x30) {
                 handleReport(d->side, buf.data(), got);
-                lastFull = GetTickCount64();
+                lastFull = lastReport = GetTickCount64();
             }
         } else {
             break;
         }
+        // Silent for 4 s even after asking again (a Bluetooth hiccup can leave the
+        // connection open but dead): close it, and the scanner opens it afresh.
+        if (GetTickCount64() - lastReport > 4000) break;
         // Not in full report mode (just connected, or another app changed it): ask again.
         if (GetTickCount64() - lastFull > 1500) {
             setup();

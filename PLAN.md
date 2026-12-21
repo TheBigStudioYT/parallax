@@ -273,6 +273,15 @@ Auto-centre: the heading eases back to forward at 1/25 per second (weighted by h
 it points). Simulated 60 s with table start, hand wobble and slow 3 dps turns: old 10-15
 degrees off, new within about 1 degree.
 
+v0.8.5: "my arms froze" (in Gorilla Tag). Likely a Joy-Con connection that stayed open
+but stopped sending: the read loop kept re-asking for reports but never reopened, and the
+hand fell back to the still resting pose. Now 4 s without a motion report closes the
+handle and the scanner reopens it; card 5 shows "not sending". Also: a Settings window
+(plain Win32 controls, joydialog.cpp) for typed values: auto-centre time constant and
+speed cap, laser angle, and invert turn / tilt / twist (the Joy-Con's relative orientation
+is split into yaw, pitch, roll (Y-X-Z), the chosen ones are negated and put back together,
+so movement follows too). Saved as [JoyCon] CenterTime, CenterMax, InvertTurn/Tilt/Twist.
+
 ### Phase 5: Usability (ongoing)
 
 - Launcher: add APK → check compatibility → one-click launch.
