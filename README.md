@@ -81,6 +81,9 @@ the small sync button on its rail until the lights run); Parallax finds them by 
 - Each Joy-Con checks its own turning directions against gravity. If one ever turns the
   wrong way, tilt and twist it up, down and sideways for a few seconds, then press
   Capture / Home.
+- While you play with Joy-Cons (or webcam hands), Parallax keeps the screen saver, screen-off
+  and sleep away: Windows doesn't count them as using the PC. Two minutes after they stop
+  moving, Windows' own timers take over again.
 - Extract the zip first: run from inside the zip and Windows copies only the exe, without
   `onnxruntime.dll`.
 - Connected Joy-Cons take over from webcam hands and the touchpad. Space still jumps.

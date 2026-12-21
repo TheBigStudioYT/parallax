@@ -283,6 +283,10 @@ void VrControl::loop() {
     bool jcCentered[2] = {false, false};
     uint32_t jcEpoch[2] = {0, 0};
     uint32_t jcLastButtons[2] = {0, 0};
+    Quat jcLastRaw[2] = {{1, 0, 0, 0}, {1, 0, 0, 0}};
+    // Windows doesn't count Joy-Cons or the webcam as using the PC, so while you play with
+    // them it keeps the screen saver, screen-off and sleep away itself.
+    ULONGLONG lastActivity = 0, lastKeepAwake = 0;
 
     while (running_) {
         Sleep(4);
@@ -489,6 +493,26 @@ void VrControl::loop() {
                     jcCentered[h] = true;
                 }
                 jcRot[h] = mul(bodyYaw, mul(yawQ(jcYaw[h]), raw));
+                // Playing? A button, the stick, or a turn of more than about 2 degrees.
+                const float dot = std::fabs(raw.w * jcLastRaw[h].w + raw.x * jcLastRaw[h].x +
+                                            raw.y * jcLastRaw[h].y + raw.z * jcLastRaw[h].z);
+                if (dot < 0.99985f || jc[h].buttons || jc[h].stick[0] || jc[h].stick[1]) {
+                    lastActivity = now;
+                    jcLastRaw[h] = raw;
+                }
+            }
+        }
+        if (camHand[0] || camHand[1]) lastActivity = now;
+        if (lastActivity && now - lastActivity < 120000 && now - lastKeepAwake > 20000) {
+            lastKeepAwake = now;
+            SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);  // screen-off and sleep
+            LASTINPUTINFO li{sizeof(li)};
+            if (GetLastInputInfo(&li) && GetTickCount() - li.dwTime > 20000) {
+                // The screen saver only watches input: nudge the mouse by nothing.
+                INPUT in{};
+                in.type = INPUT_MOUSE;
+                in.mi.dwFlags = MOUSEEVENTF_MOVE;
+                SendInput(1, &in, sizeof(in));
             }
         }
 

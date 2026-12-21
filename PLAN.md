@@ -257,6 +257,12 @@ disagreements flip that axis. Starts with yaw and pitch reversed (BetterJoy's la
 the report). Yaw is only checkable while the Joy-Con is tilted. Simulated with all four
 sign layouts and a 3-4 dps offset: the three plausible ones end on the true direction.
 
+v0.8.3: the screen saver came on mid-game (Joy-Cons aren't Windows input). While a Joy-Con
+moves (>2 degrees, a button or its stick) or the webcam sees a hand, every 20 s the
+controls loop calls SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) and,
+if Windows has seen no input for 20 s, injects a zero mouse move (SendInput), which resets
+the idle timer the screen saver uses. Stops 2 minutes after the last movement.
+
 ### Phase 5: Usability (ongoing)
 
 - Launcher: add APK → check compatibility → one-click launch.
