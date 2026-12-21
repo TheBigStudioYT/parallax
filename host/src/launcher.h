@@ -200,7 +200,7 @@ private:
     int passthroughColor_ = 0;  // index into kPassthroughColors
 
     VrControl vr_;
-    bool vrHaveSteamVr_ = false, vrInstalled_ = false, vrSteamRunning_ = false;
+    bool vrHaveSteamVr_ = false, vrInstalled_ = false, vrOutdated_ = false, vrSteamRunning_ = false;
     int vrLook_ = 2, vrReach_ = 2;  // indexes into kVrSpeeds
 
     mutable std::mutex impMutex_;

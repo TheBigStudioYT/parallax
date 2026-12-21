@@ -14,6 +14,9 @@ std::wstring driverFolder();
 // True when the driver files are in place and registered with SteamVR.
 bool isInstalled();
 
+// True when the installed driver is the one built into this copy of Parallax.
+bool isUpToDate();
+
 // True while SteamVR is running (driver changes need a SteamVR restart).
 bool steamVrRunning();
 

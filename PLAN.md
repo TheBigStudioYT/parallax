@@ -186,6 +186,11 @@ sketch. Built with MinGW: SteamVR calls two struct-returning methods (GetPose,
 ComputeDistortion) with MSVC's this/return-buffer order, so those vtable slots are
 patched with MSVC-order adapters. Installed with SteamVR's `vrpathreg adddriver`.
 
+v0.6.1: the HMD's display covers the whole main screen (its real size and refresh
+rate). With a 1280x720 window SteamVR showed "Headset Error -202" (compositor not
+fullscreen) and never readied the headset. The launcher compares the installed DLL with
+the one it carries and offers "Update driver" when they differ.
+
 ### Phase 5: Usability (ongoing)
 
 - Launcher: add APK → check compatibility → one-click launch.

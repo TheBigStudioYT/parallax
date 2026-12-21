@@ -11,8 +11,8 @@ Your APKs are kept in `%USERPROFILE%\Parallax\Apps` and settings in `%USERPROFIL
 ## Virtual headset (PC VR games without a headset)
 
 The **Virtual headset** page installs Parallax's SteamVR driver (built from
-`vrdriver/`, embedded in the exe). SteamVR then sees a headset, shown as a normal
-window on your desktop, and two controllers moved by your **touchpad**:
+`vrdriver/`, embedded in the exe). SteamVR then sees a headset, whose view fills your
+main screen (Alt+Tab to get back to Parallax), and two controllers moved by your **touchpad**:
 
 - left third: left hand. Touch puts the hand on the ground under your finger (top
   of the pad = forward); swipe down to push yourself forward; lift to raise it.

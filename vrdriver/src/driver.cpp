@@ -1,8 +1,9 @@
 // Parallax Virtual Headset: a SteamVR driver that adds a headset and two controllers
 // whose poses and buttons come from the Parallax launcher (touchpad, keyboard).
 //
-// The headset's display is a window on the desktop showing one eye's view, so PC VR
-// games can be played on a laptop without a headset. The controllers use the Touch
+// The headset's display covers the main screen, like a real headset's display in
+// extended mode, and shows one eye's view, so PC VR games can be played on a laptop
+// without a headset. (SteamVR refuses a smaller window: "Headset Error -202".) The controllers use the Touch
 // controller input profile that ships with SteamVR, so games use their existing
 // bindings for it.
 
@@ -130,6 +131,16 @@ DistortionCoordinates_t* msvcComputeDistortion(IVRDisplayComponent* self, Distor
 class Headset : public ITrackedDeviceServerDriver, public IVRDisplayComponent {
 public:
     Headset() {
+        // Use the main screen's real size, position and refresh rate.
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) && mode.dmPelsWidth && mode.dmPelsHeight) {
+            x_ = (mode.dmFields & DM_POSITION) ? mode.dmPosition.x : 0;
+            y_ = (mode.dmFields & DM_POSITION) ? mode.dmPosition.y : 0;
+            width_ = mode.dmPelsWidth;
+            height_ = mode.dmPelsHeight;
+            if (mode.dmDisplayFrequency > 1) hz_ = float(mode.dmDisplayFrequency);
+        }
         patchVtable(static_cast<ITrackedDeviceServerDriver*>(this), 6, kSlotGetPose,
                     reinterpret_cast<void*>(&msvcGetPose<Headset>));
         patchVtable(static_cast<IVRDisplayComponent*>(this), 8, kSlotComputeDistortion,
@@ -144,7 +155,7 @@ public:
         VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, "parallax");
         VRProperties()->SetFloatProperty(c, Prop_UserIpdMeters_Float, 0.0f);  // one view for both eyes
         VRProperties()->SetFloatProperty(c, Prop_UserHeadToEyeDepthMeters_Float, 0.0f);
-        VRProperties()->SetFloatProperty(c, Prop_DisplayFrequency_Float, 60.0f);
+        VRProperties()->SetFloatProperty(c, Prop_DisplayFrequency_Float, hz_);
         VRProperties()->SetFloatProperty(c, Prop_SecondsFromVsyncToPhotons_Float, 0.0f);
         VRProperties()->SetBoolProperty(c, Prop_IsOnDesktop_Bool, true);
         VRProperties()->SetBoolProperty(c, Prop_DisplayDebugMode_Bool, true);
@@ -162,30 +173,30 @@ public:
     }
     DriverPose_t GetPose() override { return makePose(restPose(-1), true); }
 
-    // A plain window on the desktop. Both eyes are drawn over the whole window, so it
-    // shows a single, normal-looking view.
+    // The whole main screen. Both eyes are drawn over all of it, so it shows a single,
+    // normal-looking view.
     void GetWindowBounds(int32_t* x, int32_t* y, uint32_t* w, uint32_t* h) override {
-        *x = 80;
-        *y = 80;
-        *w = kWidth;
-        *h = kHeight;
+        *x = x_;
+        *y = y_;
+        *w = width_;
+        *h = height_;
     }
     bool IsDisplayOnDesktop() override { return true; }
     bool IsDisplayRealDisplay() override { return false; }
     void GetRecommendedRenderTargetSize(uint32_t* w, uint32_t* h) override {
-        *w = kWidth;
-        *h = kHeight;
+        *w = width_;
+        *h = height_;
     }
     void GetEyeOutputViewport(EVREye, uint32_t* x, uint32_t* y, uint32_t* w, uint32_t* h) override {
         *x = 0;
         *y = 0;
-        *w = kWidth;
-        *h = kHeight;
+        *w = width_;
+        *h = height_;
     }
     void GetProjectionRaw(EVREye, float* left, float* right, float* top, float* bottom) override {
         // 100 degrees across, matching the window's shape.
         const float halfW = std::tan(50.0f * 3.14159265f / 180.0f);
-        const float halfH = halfW * float(kHeight) / float(kWidth);
+        const float halfH = halfW * float(height_) / float(width_);
         *left = -halfW;
         *right = halfW;
         *top = -halfH;
@@ -206,7 +217,9 @@ public:
     }
 
 private:
-    static constexpr uint32_t kWidth = 1280, kHeight = 720;
+    int32_t x_ = 0, y_ = 0;
+    uint32_t width_ = 1920, height_ = 1080;
+    float hz_ = 60.0f;
     uint32_t id_ = k_unTrackedDeviceIndexInvalid;
 };
 

@@ -38,7 +38,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.6.0";
+const wchar_t* kVersion = L"v0.6.1";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -741,8 +741,11 @@ void Launcher::onCommand(int id, bool rightButton) {
         if (!vrHaveSteamVr_) {
             ShellExecuteW(hwnd_, L"open", L"steam://install/250820", nullptr, nullptr, SW_SHOWNORMAL);
             showToast(L"Opening SteamVR in Steam...");
-        } else if (!vrInstalled_) {
-            if (vrsetup::install(error))
+        } else if (!vrInstalled_ || vrOutdated_) {
+            if (vrOutdated_ && vrsetup::steamVrRunning())
+                MessageBoxW(hwnd_, L"Close SteamVR first, then click Update driver again.", L"Parallax",
+                            MB_OK | MB_ICONINFORMATION);
+            else if (vrsetup::install(error))
                 showToast(vrsetup::steamVrRunning() ? L"Driver installed. Restart SteamVR to use it."
                                                     : L"Driver installed.");
             else MessageBoxW(hwnd_, error.c_str(), L"Parallax", MB_OK | MB_ICONWARNING);
@@ -1496,6 +1499,7 @@ void Launcher::drawPlay(float x0, float w, float h) {
 void Launcher::refreshVrStatus() {
     vrHaveSteamVr_ = !vrsetup::steamVrFolder().empty();
     vrInstalled_ = vrsetup::isInstalled();
+    vrOutdated_ = vrInstalled_ && !vrsetup::isUpToDate();
     vrSteamRunning_ = vrsetup::steamVrRunning();
 }
 
@@ -1531,15 +1535,18 @@ void Launcher::drawVr(float x0, float w, float h) {
     } else if (!vrInstalled_) {
         driverText = L"SteamVR found. Install Parallax's driver so SteamVR sees a headset and two controllers.";
         driverButton = L"Install driver";
+    } else if (vrOutdated_) {
+        driverText = L"A new version of the driver is ready. Close SteamVR, then click Update driver.";
+        driverButton = L"Update driver";
     } else {
         driverText = vrSteamRunning_
                          ? L"Installed. If SteamVR was already open when you installed, restart it once."
-                         : L"Installed. Start SteamVR: its \"Headset\" window is your view in the game.";
+                         : L"Installed. Start SteamVR: the game fills your screen (Alt+Tab to come back here).";
         driverButton = L"Remove";
         driverAccent = kTeal;
     }
     D2D1_RECT_F c1 = card(y, 96, L"1.  SteamVR driver", driverText, driverAccent);
-    button(rect(c1.right - 196, c1.top + 28, c1.right - 24, c1.top + 66), driverButton, IdVrDriver, !vrInstalled_);
+    button(rect(c1.right - 196, c1.top + 28, c1.right - 24, c1.top + 66), driverButton, IdVrDriver, !vrInstalled_ || vrOutdated_);
     y += 108;
 
     // 2. Controls.

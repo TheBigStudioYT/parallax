@@ -3,8 +3,11 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #include <algorithm>
+#include <cstdio>
+#include <cstring>
 #include <cwctype>
 #include <filesystem>
+#include <vector>
 
 #include "library.h"
 #include "proc.h"
@@ -64,6 +67,14 @@ std::wstring normalize(std::wstring p) {
 
 std::wstring vrpathreg() { return steamVrFolder() + L"\\bin\\win64\\vrpathreg.exe"; }
 
+bool resourceBytes(int id, const void** bytes, DWORD* size) {
+    HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));  // RT_RCDATA
+    HGLOBAL data = res ? LoadResource(nullptr, res) : nullptr;
+    *size = res ? SizeofResource(nullptr, res) : 0;
+    *bytes = data ? LockResource(data) : nullptr;
+    return *bytes != nullptr;
+}
+
 bool writeResource(int id, const std::wstring& path) {
     HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));  // RT_RCDATA
     if (!res) return false;
@@ -103,6 +114,30 @@ bool isInstalled() {
     for (const auto& d : jsonArray(readUtf8(vrpathFile()), L"external_drivers"))
         if (normalize(d) == mine) return true;
     return false;
+}
+
+bool isUpToDate() {
+    // Compare the installed DLL with ours, re-reading it only when the file changes.
+    static FILETIME seenTime{};
+    static ULONGLONG seenSize = ~0ull;
+    static bool same = false;
+    const std::wstring path = driverFolder() + L"\\bin\\win64\\driver_parallax.dll";
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) return false;
+    const ULONGLONG size = (ULONGLONG(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+    if (size == seenSize && CompareFileTime(&info.ftLastWriteTime, &seenTime) == 0) return same;
+    seenSize = size;
+    seenTime = info.ftLastWriteTime;
+    same = false;
+    const void* bytes = nullptr;
+    DWORD ourSize = 0;
+    if (!resourceBytes(IDR_VR_DRIVER_DLL, &bytes, &ourSize) || ourSize != size) return same;
+    FILE* f = _wfopen(path.c_str(), L"rb");
+    if (!f) return same;
+    std::vector<char> data(ourSize);
+    same = fread(data.data(), 1, ourSize, f) == ourSize && std::memcmp(data.data(), bytes, ourSize) == 0;
+    fclose(f);
+    return same;
 }
 
 bool steamVrRunning() {
