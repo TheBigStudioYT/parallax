@@ -117,6 +117,38 @@ Also in this phase: the compat database and a test matrix of open-source and sel
 
 **Done when:** a test app that visualizes the body-tracking API shows correct full-body motion from (a) SlimeVR and (b) a single webcam.
 
+### Touchpad controls (planned)
+
+Play arm-movement VR games (the kind where you move by pushing off the ground with
+your hands) with nothing but a laptop touchpad. The touchpad is split into three
+zones, one finger in each:
+
+![Touchpad zones sketch](docs/images/touchpad-zones-sketch.png)
+
+| Zone | Controls | How |
+|---|---|---|
+| Left third | Left hand | Finger position = hand position (absolute): left/right = sideways, up/down = height |
+| Middle third | Right hand | Same as the left hand |
+| Right third | Head / look | Drag to turn and look around (relative, like a mouse) |
+
+How it works:
+- Windows Precision Touchpads report each finger separately (up to 5) with exact
+  positions. Parallax reads them as raw HID input (`RegisterRawInputDevices`,
+  digitizer usage page 0x0D, touchpad usage 0x05, parsed with the `HidP_*` API).
+- Each finger is assigned to the zone it first lands in and keeps controlling that
+  hand even if it drifts over a zone line.
+- Lifting a finger leaves that hand where it was, so you can "re-grab" like
+  lifting a mouse.
+- While a game runs, the mouse pointer is hidden and held in place so touches don't
+  move it.
+
+Open questions:
+- Hand depth (reaching forward/back): hold a key to switch the up/down axis to
+  forward/back, or tie it to how many fingers are down?
+- Grip and trigger: tap in a zone, or a second finger in the same zone?
+- Windows' own three- and four-finger gestures can't be blocked by apps; Parallax
+  should tell the person how to turn them off while playing.
+
 ### Launcher background (done, v0.2.0)
 
 A pre-baked 3D sunset room by the sea, drawn behind the launcher. `tools/bake_room.py`
