@@ -17,6 +17,7 @@
 #pragma once
 
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -51,6 +52,11 @@ public:
     void setReach(float s) { reach_ = s; }
     // Extra upward tilt (radians) for resting hands, so their lasers meet where you look.
     void setAimTilt(float r) { aimTilt_ = r; }
+    // Joy-Cons: how far (degrees) the laser is turned up from the Joy-Con's top end, to
+    // undo the angle SteamVR's Touch profile adds. SR raises it and SL lowers it in game.
+    void setJoyAim(int deg) { joyAim_ = std::clamp(deg, kJoyAimMin, kJoyAimMax); }
+    int joyAim() const { return joyAim_; }
+    static constexpr int kJoyAimMin = -60, kJoyAimMax = 90;
     // How far below your head a hand goes when you touch its zone (metres). Games like
     // Gorilla Tag hold your body up on your hands, so this is roughly how high you stand.
     void setHandDrop(float m) { handDrop_ = m; }
@@ -105,5 +111,6 @@ private:
     std::atomic<JoyCons*> joycons_{nullptr};
     std::atomic<bool> recenterRequested_{false};
     std::atomic<float> mocapGain_{1.0f};
+    std::atomic<int> joyAim_{20};
     std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f}, aimTilt_{0.0f}, handDrop_{0.55f};
 };

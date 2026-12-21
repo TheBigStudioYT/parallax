@@ -97,11 +97,26 @@ void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
 
         // Gyro offset: learnt while the Joy-Con lies still.
         const float accLen = std::sqrt(accRaw[0] * accRaw[0] + accRaw[1] * accRaw[1] + accRaw[2] * accRaw[2]);
-        bool still = std::fabs(accLen - 1.0f) < 0.05f;
-        for (int i = 0; i < 3; ++i) still &= std::fabs(gyroRaw[i] - f.bias[i]) < 4.0f;
+        // "Still" means the reading barely changes (not that it's near zero: a Joy-Con's
+        // offset can be several degrees a second, which would otherwise never be learnt).
+        bool still = std::fabs(accLen - 1.0f) < 0.06f;
+        for (int i = 0; i < 3; ++i) {
+            still &= std::fabs(gyroRaw[i] - f.avg[i]) < 2.0f;
+            f.avg[i] += (gyroRaw[i] - f.avg[i]) * 0.05f;
+        }
+        if (f.biasLearnt)  // and once learnt, near the offset (no slow steady turn)
+            for (int i = 0; i < 3; ++i) still &= std::fabs(gyroRaw[i] - f.bias[i]) < 6.0f;
         f.stillTime = still ? f.stillTime + dt : 0;
-        if (f.stillTime > 0.5f)
-            for (int i = 0; i < 3; ++i) f.bias[i] += (gyroRaw[i] - f.bias[i]) * 0.02f;
+        if (f.stillTime > 0.6f) {
+            const float rate = f.biasLearnt ? 0.02f : 1.0f;  // the first time, take it at once
+            for (int i = 0; i < 3; ++i) f.bias[i] += (f.avg[i] - f.bias[i]) * rate;
+            if (!f.biasLearnt) {
+                // Until now it drifted by the offset: start the orientation again.
+                f.biasLearnt = true;
+                f.started = false;
+                ++st.epoch;
+            }
+        }
 
         float gyroS[3], acc[3], gyro[3];
         for (int i = 0; i < 3; ++i) gyroS[i] = (gyroRaw[i] - f.bias[i]) * kDegToRad * f.gyroSign;

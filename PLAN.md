@@ -240,6 +240,14 @@ Position: a 3DOF arm model (shoulder + 0.7 m along where it points, scaled by Ha
 movement), with the same ground slide as webcam hands. Tested only with simulated reports
 (Python generates 0x30 reports for scripted motion; orientation and hand positions match).
 
+v0.8.1: first user test said hands "move wrong and rotate wrong". The axis mapping matches
+JoyShockLibrary's, but the gyro offset was only learnt while the reading was within 4 dps of
+the current offset (starting at 0), so a Joy-Con with a bigger offset never learnt it and
+kept turning. Now "still" means a steady reading (within 2 dps of its recent average) near
+1 g; the first offset is taken at once and restarts the orientation, and the hand
+recentres. Joy-Con lasers get their own angle (default 20 degrees, SR/SL nudge 5 degrees in
+game, saved as [JoyCon] Aim) to line the laser up with the top end.
+
 ### Phase 5: Usability (ongoing)
 
 - Launcher: add APK → check compatibility → one-click launch.

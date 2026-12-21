@@ -73,6 +73,11 @@ the small sync button on its rail until the lights run); Parallax finds them by 
   flick fast to launch, point up to reach walls.
 - ZL / ZR = trigger, L / R = grip, D-pad left / up = X / Y, A / B, - / + = menu (- opens
   SteamVR's menu), sticks = thumbsticks. Capture / Home (or **Recenter**) sets "forward".
+- The laser comes straight out of the top end. SteamVR's Touch profile tilts it by its own
+  angle, so if it's off, tap SR (up) or SL (down) on the side rail in game, 5 degrees a
+  tap, or click **Laser angle** in card 5 (saved).
+- Put each Joy-Con down for a second after it connects: it learns its gyro offset, then
+  recentres. Without that the hands slowly turn.
 - Connected Joy-Cons take over from webcam hands and the touchpad. Space still jumps.
 - If Steam is open, its Switch controller support can fight over the Joy-Cons: turn off
   Steam Input for Switch controllers if they act up.

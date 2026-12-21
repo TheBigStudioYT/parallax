@@ -281,6 +281,7 @@ void VrControl::loop() {
     } camState[2];
     float jcYaw[2] = {0, 0};          // each Joy-Con's heading correction ("forward")
     bool jcCentered[2] = {false, false};
+    uint32_t jcEpoch[2] = {0, 0};
     uint32_t jcLastButtons[2] = {0, 0};
 
     while (running_) {
@@ -473,8 +474,13 @@ void VrControl::loop() {
                 const Quat raw = {jc[h].rot[0], jc[h].rot[1], jc[h].rot[2], jc[h].rot[3]};
                 // Recentre: Home / Capture, the launcher's button, or when it connects.
                 const uint32_t centerBtn = h == 0 ? JoyCons::kCapture : JoyCons::kHome;
-                const bool pressed = (jc[h].buttons & centerBtn) && !(jcLastButtons[h] & centerBtn);
+                const uint32_t down = jc[h].buttons & ~jcLastButtons[h];
+                const bool pressed = down & centerBtn;
                 jcLastButtons[h] = jc[h].buttons;
+                // The side-rail buttons nudge the laser angle until it runs out of the top end.
+                if (down & (h == 0 ? JoyCons::kLSR : JoyCons::kRSR)) setJoyAim(joyAim_ + 5);
+                if (down & (h == 0 ? JoyCons::kLSL : JoyCons::kRSL)) setJoyAim(joyAim_ - 5);
+                if (jc[h].epoch != jcEpoch[h]) jcCentered[h] = false, jcEpoch[h] = jc[h].epoch;
                 if (!jcCentered[h] || pressed || recenterAll) {
                     const float fwd[3] = {0, 0, -1};
                     float f[3];
@@ -594,7 +600,7 @@ void VrControl::loop() {
         for (int h = 0; h < 2; ++h) {
             Quat rot = groundRot;
             if (jcHand[h] && !slamming) {
-                rot = mul(jcRot[h], pitchQ(aimTilt_));
+                rot = mul(jcRot[h], pitchQ(joyAim_ * 3.14159265f / 180.0f));
             } else if (camHand[h] && !slamming) {
                 // Point from your eyes through your hand, so pointing aims the laser.
                 const float d[3] = {hand[h][0], hand[h][1] - headHeight, hand[h][2]};

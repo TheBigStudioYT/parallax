@@ -40,6 +40,7 @@ public:
         // way the Joy-Con points when held like a remote (top end forward, buttons up).
         float rot[4] = {1, 0, 0, 0};
         int battery = 0;        // 0..4
+        uint32_t epoch = 0;     // goes up when the orientation restarts (recentre then)
     };
 
     ~JoyCons() { stop(); }
@@ -67,6 +68,8 @@ private:
         float q[4] = {1, 0, 0, 0};  // body -> world
         float bias[3] = {};         // gyro offset (dps, Joy-Con axes)
         float stillTime = 0;
+        float avg[3] = {};          // recent gyro average, to see when it's lying still
+        bool biasLearnt = false;
         bool started = false;
         float gyroSign = 1;         // set to -1 if the gyro turns out to spin the other way
         float signVotes = 0;
