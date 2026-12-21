@@ -38,7 +38,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.7.2";
+const wchar_t* kVersion = L"v0.8.0";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -315,6 +315,7 @@ void Launcher::releaseDeviceResources() {
 void Launcher::shutdown() {
     vr_.stop();
     mocap_.stop();
+    joycons_.stop();
     // An adb command may still be running; let it finish on its own while the app exits.
     if (worker_.joinable()) worker_.detach();
     releaseDeviceResources();
@@ -807,6 +808,10 @@ void Launcher::onCommand(int id, bool rightButton) {
         mocap_.setFlip(mocapFlip_);
         saveSettings();
         break;
+    case IdJoyRecenter:
+        vr_.recenter();
+        showToast(L"Recentred. Point both Joy-Cons forward when you press it.");
+        break;
     case IdCamSharp:
         mocapSharp_ = !mocapSharp_;
         mocap_.setSharp(mocapSharp_);
@@ -979,6 +984,8 @@ void Launcher::loadSettings() {
     mocapSharp_ = GetPrivateProfileIntW(L"Webcam", L"Sharp", 0, library::settingsFile().c_str()) != 0;
     mocap_.setSharp(mocapSharp_);
     vr_.setMocap(&mocap_);
+    vr_.setJoyCons(&joycons_);
+    joycons_.start();  // looks for paired Joy-Cons every few seconds
 }
 
 void Launcher::saveSettings() {
@@ -1778,6 +1785,29 @@ void Launcher::drawVr(float x0, float w, float h) {
                  rect(cx, view.top + 246, c4.right - 24, c4.bottom - 10), fSmallWrap_, kMuted);
         }
         y += inner + 124;
+    }
+
+    // 5. Joy-Cons.
+    {
+        D2D1_RECT_F c5 = rect(x0, top + y, x0 + w, top + y + 176);
+        fill(c5, kPanel, 14);
+        const JoyCons::State L = joycons_.state(0), R = joycons_.state(1);
+        const bool any = L.connected || R.connected;
+        fill(rect(c5.left, c5.top + 16, c5.left + 5, c5.bottom - 16), any ? kTeal : kCoral, 2);
+        text(L"5.  Joy-Cons (motion controllers)", rect(c5.left + 26, c5.top + 14, c5.right - 220, c5.top + 44), fHeading_, kInk);
+        auto line = [](const wchar_t* name, const JoyCons::State& st) {
+            if (!st.connected) return std::wstring(name) + L": not connected";
+            return std::wstring(name) + L": connected, battery " + std::to_wstring(st.battery * 25) + L"%";
+        };
+        text(line(L"Left Joy-Con", L) + L"\n" + line(L"Right Joy-Con", R),
+             rect(c5.left + 26, c5.top + 48, c5.right - 220, c5.top + 92), fSmallWrap_, any ? kInk : kMuted);
+        text(L"Pair each one in Windows Settings > Bluetooth > Add device (hold the small button on its side "
+             L"rail until the lights run). Hold them like remotes: top end forward, buttons up. Point to move "
+             L"your hands; point down through the ground to walk. ZL/ZR trigger, L/R grip, Capture/Home "
+             L"recentre. They take over from webcam hands. Card 2 must be on.",
+             rect(c5.left + 26, c5.top + 94, c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
+        button(rect(c5.right - 196, c5.top + 28, c5.right - 24, c5.top + 66), L"Recenter", IdJoyRecenter, false);
+        y += 188;
     }
 
     // Keys, and a fair-play note.

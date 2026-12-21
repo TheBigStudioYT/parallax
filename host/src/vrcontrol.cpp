@@ -43,6 +43,10 @@ Quat mul(const Quat& a, const Quat& b) {
 }
 Quat yawQ(float a) { return {std::cos(a / 2), 0, std::sin(a / 2), 0}; }
 Quat pitchQ(float a) { return {std::cos(a / 2), std::sin(a / 2), 0, 0}; }
+void rotate(const Quat& q, const float v[3], float out[3]) {
+    const Quat p = mul(mul(q, Quat{0, v[0], v[1], v[2]}), Quat{q.w, -q.x, -q.y, -q.z});
+    out[0] = p.x, out[1] = p.y, out[2] = p.z;
+}
 
 void setPose(vrlink::Pose& p, const float pos[3], const Quat& q) {
     for (int i = 0; i < 3; ++i) p.pos[i] = pos[i];
@@ -275,6 +279,9 @@ void VrControl::loop() {
         float vel[3] = {};         // target speed (m/s), to carry a swing on through a missed frame
         float trigger = 0, grip = 0;
     } camState[2];
+    float jcYaw[2] = {0, 0};          // each Joy-Con's heading correction ("forward")
+    bool jcCentered[2] = {false, false};
+    uint32_t jcLastButtons[2] = {0, 0};
 
     while (running_) {
         Sleep(4);
@@ -450,7 +457,60 @@ void VrControl::loop() {
         for (int h = 0; h < 2; ++h)
             if (camHand[h]) mocapTrigger[h] = camState[h].trigger, mocapGrip[h] = camState[h].grip;
 
+        // Joy-Cons.
+        JoyCons::State jc[2];
+        bool jcHand[2] = {false, false};
+        Quat jcRot[2] = {{1, 0, 0, 0}, {1, 0, 0, 0}};
+        const bool recenterAll = recenterRequested_.exchange(false);
+        if (JoyCons* j = joycons_; j && j->running()) {
+            for (int h = 0; h < 2; ++h) {
+                jc[h] = j->state(h);
+                jcHand[h] = jc[h].connected && jc[h].time + 300 > now;
+                if (!jcHand[h]) {
+                    jcCentered[h] = false;
+                    continue;
+                }
+                const Quat raw = {jc[h].rot[0], jc[h].rot[1], jc[h].rot[2], jc[h].rot[3]};
+                // Recentre: Home / Capture, the launcher's button, or when it connects.
+                const uint32_t centerBtn = h == 0 ? JoyCons::kCapture : JoyCons::kHome;
+                const bool pressed = (jc[h].buttons & centerBtn) && !(jcLastButtons[h] & centerBtn);
+                jcLastButtons[h] = jc[h].buttons;
+                if (!jcCentered[h] || pressed || recenterAll) {
+                    const float fwd[3] = {0, 0, -1};
+                    float f[3];
+                    rotate(raw, fwd, f);
+                    jcYaw[h] = -std::atan2(-f[0], -f[2]);  // turn its heading to straight ahead
+                    jcCentered[h] = true;
+                }
+                jcRot[h] = mul(bodyYaw, mul(yawQ(jcYaw[h]), raw));
+            }
+        }
+
         for (int h = 0; h < 2 && !slamming; ++h) {
+            if (jcHand[h]) {
+                // An arm swung from the shoulder, pointing where the Joy-Con points.
+                const float fwd[3] = {0, 0, -1};
+                float dir[3], shoulder[3];
+                rotate(jcRot[h], fwd, dir);
+                toWorld(h == 0 ? -0.2f : 0.2f, 0, -0.05f, shoulder);
+                shoulder[1] = headHeight - 0.3f;
+                const float arm = 0.7f * reach * mocapGain_;
+                float target[3];
+                for (int i = 0; i < 3; ++i) target[i] = shoulder[i] + dir[i] * arm;
+                // Below the ground the hand slides back along it instead (walks you forward),
+                // as with webcam hands.
+                const float ground = headHeight - handDrop_;
+                if (target[1] < ground && pitch < 0.3f) {
+                    const float extra = ground - target[1];
+                    target[1] = ground - 0.04f;
+                    target[0] += sy * extra;  // backward is (sin yaw, 0, cos yaw)
+                    target[2] += cy * extra;
+                }
+                const float k = std::min(1.0f, 80.0f * dt);
+                for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * k;
+                resting[h] = false;
+                continue;
+            }
             if (camHand[h]) {
                 // Glide from the previous camera frame's spot to the latest one over the
                 // time between frames: smooth, steady hand speed (the game turns hand speed
@@ -533,7 +593,9 @@ void VrControl::loop() {
         const float gaze[3] = {-sy * cp * 3.0f, headHeight + sp * 3.0f, -cy * cp * 3.0f};
         for (int h = 0; h < 2; ++h) {
             Quat rot = groundRot;
-            if (camHand[h] && !slamming) {
+            if (jcHand[h] && !slamming) {
+                rot = mul(jcRot[h], pitchQ(aimTilt_));
+            } else if (camHand[h] && !slamming) {
                 // Point from your eyes through your hand, so pointing aims the laser.
                 const float d[3] = {hand[h][0], hand[h][1] - headHeight, hand[h][2]};
                 const float flat = std::sqrt(d[0] * d[0] + d[2] * d[2]);
@@ -572,6 +634,20 @@ void VrControl::loop() {
         for (int h = 0; h < 2; ++h) {
             s.hands[h].trigger = mocapTrigger[h];
             s.hands[h].grip = mocapGrip[h];
+            if (!jcHand[h]) continue;
+            // Joy-Con buttons. Left: ZL trigger, L grip, D-pad left = X, up = Y, - menu
+            // (opens SteamVR's menu). Right: ZR trigger, R grip, A, B, + menu. Sticks too.
+            const uint32_t b = jc[h].buttons;
+            auto& H = s.hands[h];
+            const bool left = h == 0;
+            if (b & (left ? JoyCons::kZL : JoyCons::kZR)) H.buttons |= vrlink::kTrigger;
+            if (b & (left ? JoyCons::kL : JoyCons::kR)) H.buttons |= vrlink::kGrip;
+            if (b & (left ? JoyCons::kLeft : JoyCons::kA)) H.buttons |= vrlink::kPrimary;
+            if (b & (left ? JoyCons::kUp : JoyCons::kB)) H.buttons |= vrlink::kSecondary;
+            if (b & (left ? JoyCons::kMinus : JoyCons::kPlus)) H.buttons |= vrlink::kMenu;
+            if (b & (left ? JoyCons::kLStick : JoyCons::kRStick)) H.buttons |= vrlink::kStickClick;
+            H.stick[0] = jc[h].stick[0];
+            H.stick[1] = jc[h].stick[1];
         }
         s.launcherTick = now;
         write(s);

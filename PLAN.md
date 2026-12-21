@@ -227,6 +227,19 @@ from joint distances in palm lengths: index curl or thumb-index pinch -> trigger
 ring/little curl -> grip. Hands the camera loses fall back to the touchpad. Keep it only if
 fast Gorilla Tag-style strokes feel right in testing; webcams are weak at depth and add delay.
 
+### Joy-Cons as motion controllers (v0.8.0)
+
+Webcam hands were "ok" in SteamVR but barely worked in Gorilla Tag, so: Switch Joy-Cons over
+Bluetooth HID (host/src/joycon.cpp). Subcommands 0x40 (IMU on) and 0x03/0x30 (full 60 Hz
+reports, 3 IMU samples 5 ms apart); buttons, sticks, accel (0.000244 g/digit) and gyro
+(0.070 dps/digit). Axes: X along the Joy-Con to its top, Z out of the face on L / the back
+on R (factory flat offsets +-4081 on Z). A Mahony filter levels the gyro with the
+accelerometer (trusted only near 1 g), gyro offset is learnt while still, and a check that
+tilting moves "up" the way the gyro says flips the gyro sign if a controller disagrees.
+Position: a 3DOF arm model (shoulder + 0.7 m along where it points, scaled by Hand
+movement), with the same ground slide as webcam hands. Tested only with simulated reports
+(Python generates 0x30 reports for scripted motion; orientation and hand positions match).
+
 ### Phase 5: Usability (ongoing)
 
 - Launcher: add APK → check compatibility → one-click launch.

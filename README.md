@@ -61,6 +61,26 @@ zip).
 - **Hand movement** scales how far the virtual hands move. Space still jumps, and a hand the
   camera can't see falls back to the touchpad.
 
+### Joy-Cons (motion controllers)
+
+Card 5 on the **Virtual headset** page uses Nintendo Switch Joy-Cons as VR controllers
+(`host/src/joycon.cpp`). Pair each one in Windows Settings > Bluetooth > Add device (hold
+the small sync button on its rail until the lights run); Parallax finds them by itself.
+
+- Hold them like remotes: top end forward, buttons up. Each Joy-Con's motion sensor gives
+  its hand the real rotation, and the hand swings from your shoulder to where it points
+  (Hand movement in card 4 sets the arm length). Point down through the ground to walk,
+  flick fast to launch, point up to reach walls.
+- ZL / ZR = trigger, L / R = grip, D-pad left / up = X / Y, A / B, - / + = menu (- opens
+  SteamVR's menu), sticks = thumbsticks. Capture / Home (or **Recenter**) sets "forward".
+- Connected Joy-Cons take over from webcam hands and the touchpad. Space still jumps.
+- If Steam is open, its Switch controller support can fight over the Joy-Cons: turn off
+  Steam Input for Switch controllers if they act up.
+
+Protocol from the community's reverse-engineering notes
+([dekuNukem/Nintendo_Switch_Reverse_Engineering](https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering));
+the axis layout was checked against JoyShockLibrary (MIT, Julian Smart).
+
 ## Running apps (step 1)
 
 Click an app in the Library and Parallax runs it in **Google's official Android

@@ -16,6 +16,7 @@
 
 #include "android.h"
 #include "apkinfo.h"
+#include "joycon.h"
 #include "library.h"
 #include "mocap.h"
 #include "quest.h"
@@ -57,7 +58,7 @@ private:
         IdImportTile, IdImportAction, IdImportRefresh, IdImportHelp,
         IdPlayAction, IdPlayStop, IdPlayBack,
         IdNavVr, IdVrDriver, IdVrToggle, IdVrLook, IdVrReach, IdVrAim, IdVrDrop,
-        IdCamToggle, IdCamPick, IdCamGain, IdCamFlip, IdCamSharp,
+        IdCamToggle, IdCamPick, IdCamGain, IdCamFlip, IdCamSharp, IdJoyRecenter,
         IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
         IdApp = 1000,  // IdApp + index into apps_
@@ -201,6 +202,7 @@ private:
 
     int passthroughColor_ = 0;  // index into kPassthroughColors
 
+    JoyCons joycons_;  // before vr_ too
     Mocap mocap_;  // before vr_: vr_'s thread reads it, so vr_ must stop first
     VrControl vr_;
     std::vector<std::wstring> cameraNames_;

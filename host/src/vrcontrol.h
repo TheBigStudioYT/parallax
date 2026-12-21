@@ -23,6 +23,7 @@
 #include <thread>
 #include <vector>
 
+#include "joycon.h"
 #include "mocap.h"
 #include "vrlink.h"
 
@@ -60,6 +61,12 @@ public:
     void setMocap(Mocap* m) { mocap_ = m; }
     void setMocapGain(float g) { mocapGain_ = g; }
 
+    // Joy-Cons: when connected, each one drives its hand: its real rotation, a hand
+    // position swung from your shoulder by where it points (Hand movement scales the arm),
+    // and its buttons and stick. Home / Capture (or recenter()) sets "forward".
+    void setJoyCons(JoyCons* j) { joycons_ = j; }
+    void recenter() { recenterRequested_ = true; }
+
 private:
     struct Contact {
         float x = 0, y = 0;  // 0..1
@@ -95,6 +102,8 @@ private:
     vrlink::State* shared_ = nullptr;
 
     std::atomic<Mocap*> mocap_{nullptr};
+    std::atomic<JoyCons*> joycons_{nullptr};
+    std::atomic<bool> recenterRequested_{false};
     std::atomic<float> mocapGain_{1.0f};
     std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f}, aimTilt_{0.0f}, handDrop_{0.55f};
 };
