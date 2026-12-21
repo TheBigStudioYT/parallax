@@ -20,5 +20,5 @@ set_source_files_properties(src/resources.rc PROPERTIES OBJECT_DEPENDS "${ROOM_A
 
 if(MINGW)
   # -municode for wWinMain; -static bundles the C++ runtime so no extra DLLs are needed.
-  target_link_options(parallax-host PRIVATE -municode -static)
+  target_link_options(parallax-host PRIVATE -municode -static $<$<CONFIG:Release>:-s>)
 endif()
