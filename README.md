@@ -2,7 +2,7 @@
 
 Run standalone Quest apps on a Windows PC (working name). See [PLAN.md](PLAN.md).
 
-**Download:** get `parallax-host.exe` from the [latest release](https://github.com/TheBigStudioYT/parallax/releases/latest). Right now it opens the launcher: an app library for your APKs and a settings page. Running apps isn't built yet.
+**Download:** get `parallax-host.exe` from the [latest release](https://github.com/TheBigStudioYT/parallax/releases/latest). Right now it opens the launcher: an app library for your APKs and a settings page, over a 3D sunset room. Running apps isn't built yet.
 
 ![Parallax launcher](docs/images/launcher-library.png)
 
@@ -22,3 +22,19 @@ The program is at `build\host\Release\parallax-host.exe`.
 
     cmake -S . -B build-windows -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DCMAKE_BUILD_TYPE=Release
     cmake --build build-windows
+
+## The 3D background
+
+The launcher's background is a sunset room by the sea. All of its lighting is
+pre-baked: `tools/bake_room.py` builds the scene in Blender and uses Cycles to
+bake sunlight, sky light, bounce light, soft shadows, ambient occlusion, distance
+haze, the sun's reflection on the sea and the light shafts through the window into
+textures (`assets/room/`). At runtime the launcher only draws textured triangles
+with Direct3D 11, and the camera drifts slightly with the mouse.
+
+To re-bake (takes 15–30 minutes on a 4-core CPU; `--quick` for a fast, grainy test):
+
+    pip install bpy
+    python tools/bake_room.py
+
+It can be turned off in Settings → 3D background.

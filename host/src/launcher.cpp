@@ -36,7 +36,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.1.0";
+const wchar_t* kVersion = L"v0.2.0";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 
 template <class T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
@@ -75,7 +75,8 @@ std::wstring clockText() {
 
 bool Launcher::init(HWND hwnd) {
     hwnd_ = hwnd;
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d_))) return false;
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr,
+                                 reinterpret_cast<void**>(&d2d_)))) return false;
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                    reinterpret_cast<IUnknown**>(&dwrite_)))) return false;
     pickFontFamily();
@@ -144,22 +145,123 @@ IDWriteTextFormat* Launcher::makeFormat(float size, DWRITE_FONT_WEIGHT weight,
     return f;
 }
 
+// Direct3D 11 draws the 3D room; Direct2D draws the interface on top, into the same frame.
 bool Launcher::createDeviceResources() {
     if (target_) return true;
-    RECT rc;
-    GetClientRect(hwnd_, &rc);
-    auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                                              D2D1::PixelFormat(), float(dpi_), float(dpi_));
-    auto hwndProps = D2D1::HwndRenderTargetProperties(
-        hwnd_, D2D1::SizeU(UINT(rc.right - rc.left), UINT(rc.bottom - rc.top)));
-    if (FAILED(d2d_->CreateHwndRenderTarget(props, hwndProps, &target_))) return false;
-    if (FAILED(target_->CreateSolidColorBrush(D2D1::ColorF(kInk), &brush_))) return false;
-    return true;
+
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
+    const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;  // needed for Direct2D
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, 3,
+                                   D3D11_SDK_VERSION, &device_, nullptr, &context_);
+    if (FAILED(hr))  // no usable GPU: fall back to Windows' software renderer
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, 3,
+                               D3D11_SDK_VERSION, &device_, nullptr, &context_);
+    if (FAILED(hr)) return false;
+
+    IDXGIDevice* dxgiDevice = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    IDXGIFactory* factory = nullptr;
+    bool ok = SUCCEEDED(device_->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgiDevice))) &&
+              SUCCEEDED(dxgiDevice->GetAdapter(&adapter)) &&
+              SUCCEEDED(adapter->GetParent(__uuidof(IDXGIFactory), reinterpret_cast<void**>(&factory)));
+    if (ok) {
+        DXGI_SWAP_CHAIN_DESC sd = {};
+        sd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        sd.SampleDesc.Count = 1;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.OutputWindow = hwnd_;
+        sd.Windowed = TRUE;
+        sd.BufferCount = 2;
+        sd.SwapEffect = static_cast<DXGI_SWAP_EFFECT>(4);  // DXGI_SWAP_EFFECT_FLIP_DISCARD (Windows 10+)
+        if (FAILED(factory->CreateSwapChain(device_, &sd, &swap_))) {
+            sd.BufferCount = 1;
+            sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;  // older Windows
+            ok = SUCCEEDED(factory->CreateSwapChain(device_, &sd, &swap_));
+        }
+        if (ok) factory->MakeWindowAssociation(hwnd_, DXGI_MWA_NO_ALT_ENTER);
+    }
+    ok = ok && SUCCEEDED(d2d_->CreateDevice(dxgiDevice, &d2dDevice_)) &&
+         SUCCEEDED(d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &target_)) &&
+         SUCCEEDED(target_->CreateSolidColorBrush(D2D1::ColorF(kInk), &brush_));
+    release(factory);
+    release(adapter);
+    release(dxgiDevice);
+    if (!ok) {
+        releaseDeviceResources();
+        return false;
+    }
+    target_->SetDpi(float(dpi_), float(dpi_));
+
+    UINT quality = 0;
+    msaa_ = (SUCCEEDED(device_->CheckMultisampleQualityLevels(DXGI_FORMAT_B8G8R8A8_UNORM, 4, &quality)) && quality) ? 4 : 1;
+    sceneReady_ = scene_.init(device_);
+    return createSizeResources();
+}
+
+bool Launcher::createSizeResources() {
+    if (backBuffer_) return true;
+    if (FAILED(swap_->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&backBuffer_)))) return false;
+
+    D3D11_TEXTURE2D_DESC bb;
+    backBuffer_->GetDesc(&bb);
+    width_ = bb.Width;
+    height_ = bb.Height;
+
+    // Direct2D draws into the back buffer.
+    IDXGISurface* surface = nullptr;
+    if (FAILED(backBuffer_->QueryInterface(__uuidof(IDXGISurface), reinterpret_cast<void**>(&surface)))) return false;
+    auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                                         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                                         float(dpi_), float(dpi_));
+    HRESULT hr = target_->CreateBitmapFromDxgiSurface(surface, &props, &targetBitmap_);
+    release(surface);
+    if (FAILED(hr)) return false;
+    target_->SetTarget(targetBitmap_);
+
+    // The 3D room renders into a multisampled image, then gets resolved into the back buffer.
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = width_;
+    td.Height = height_;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = msaa_;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (FAILED(device_->CreateTexture2D(&td, nullptr, &sceneColor_))) return false;
+    if (FAILED(device_->CreateRenderTargetView(sceneColor_, nullptr, &sceneRtv_))) return false;
+    td.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    ID3D11Texture2D* depth = nullptr;
+    if (FAILED(device_->CreateTexture2D(&td, nullptr, &depth))) return false;
+    hr = device_->CreateDepthStencilView(depth, nullptr, &sceneDsv_);
+    release(depth);
+    return SUCCEEDED(hr);
+}
+
+void Launcher::releaseSizeResources() {
+    if (target_) target_->SetTarget(nullptr);
+    release(targetBitmap_);
+    release(sceneRtv_);
+    release(sceneDsv_);
+    release(sceneColor_);
+    release(backBuffer_);
+    if (context_) {
+        context_->ClearState();  // drop every reference to the old back buffer before resizing
+        context_->Flush();
+    }
 }
 
 void Launcher::releaseDeviceResources() {
+    releaseSizeResources();
+    scene_.release();
+    sceneReady_ = false;
     release(brush_);
     release(target_);
+    release(d2dDevice_);
+    release(swap_);
+    release(context_);
+    release(device_);
 }
 
 void Launcher::shutdown() {
@@ -170,20 +272,31 @@ void Launcher::shutdown() {
 }
 
 void Launcher::resize(UINT width, UINT height) {
-    if (target_) target_->Resize(D2D1::SizeU(width, height));
+    if (swap_ && width && height) {
+        releaseSizeResources();
+        if (FAILED(swap_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0))) releaseDeviceResources();
+    }
     invalidate();
 }
 
 void Launcher::setDpi(UINT dpi) {
     dpi_ = dpi ? dpi : 96;
     if (target_) target_->SetDpi(float(dpi_), float(dpi_));
+    if (targetBitmap_) releaseSizeResources();  // recreated at the new DPI
     invalidate();
+}
+
+bool Launcher::animating() const {
+    return roomVisible() && (std::fabs(lookX_ - lookTargetX_) > 0.0005f || std::fabs(lookY_ - lookTargetY_) > 0.0005f);
 }
 
 // ---------------------------------------------------------------------------
 // Drawing
 
 void Launcher::fill(const D2D1_RECT_F& r, UINT32 rgb, float radius, float alpha) {
+    // Over the 3D room, the dark interface colors become see-through.
+    if (roomVisible() && (rgb == kBg || rgb == kSidebar || rgb == kPanel || rgb == kPanelHover))
+        alpha *= rgb == kSidebar ? 0.80f : 0.82f;
     brush_->SetColor(D2D1::ColorF(rgb, alpha));
     if (radius > 0)
         target_->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush_);
@@ -196,16 +309,53 @@ void Launcher::text(const std::wstring& s, const D2D1_RECT_F& r, IDWriteTextForm
     target_->DrawText(s.c_str(), UINT32(s.size()), fmt, r, brush_, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
+void Launcher::drawRoom() {
+    // Ease the camera toward where the mouse points.
+    ULONGLONG now = GetTickCount64();
+    float dt = lastFrame_ ? std::min(0.1f, (now - lastFrame_) / 1000.0f) : 0.0f;
+    lastFrame_ = now;
+    float k = 1.0f - std::exp(-dt * 3.0f);
+    lookX_ += (lookTargetX_ - lookX_) * k;
+    lookY_ += (lookTargetY_ - lookY_) * k;
+
+    D3D11_VIEWPORT vp = {0, 0, float(width_), float(height_), 0, 1};
+    const float clear[4] = {0.05f, 0.03f, 0.03f, 1};
+    context_->RSSetViewports(1, &vp);
+    context_->OMSetRenderTargets(1, &sceneRtv_, sceneDsv_);
+    context_->ClearRenderTargetView(sceneRtv_, clear);
+    context_->ClearDepthStencilView(sceneDsv_, D3D11_CLEAR_DEPTH, 1.0f, 0);
+    scene_.draw(context_, float(width_) / float(std::max(1u, height_)), lookX_, lookY_);
+    context_->OMSetRenderTargets(0, nullptr, nullptr);
+    if (msaa_ > 1)
+        context_->ResolveSubresource(backBuffer_, 0, sceneColor_, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+    else
+        context_->CopyResource(backBuffer_, sceneColor_);
+}
+
 void Launcher::paint() {
-    if (!createDeviceResources()) return;
+    if (!createDeviceResources() || !createSizeResources()) return;
 
     hits_.clear();
+    if (roomVisible()) drawRoom();
+
     D2D1_SIZE_F size = target_->GetSize();
     const float w = size.width, h = size.height;
 
     target_->BeginDraw();
     target_->SetTransform(D2D1::Matrix3x2F::Identity());
-    target_->Clear(D2D1::ColorF(kBg));
+    if (!roomVisible()) target_->Clear(D2D1::ColorF(kBg));
+    else {
+        // A soft dark band behind the title, so it reads on top of the bright sky.
+        D2D1_GRADIENT_STOP stops[] = {{0.0f, D2D1::ColorF(kBg, 0.55f)}, {1.0f, D2D1::ColorF(kBg, 0.0f)}};
+        ID2D1GradientStopCollection* coll = nullptr;
+        ID2D1LinearGradientBrush* scrim = nullptr;
+        if (SUCCEEDED(target_->CreateGradientStopCollection(stops, 2, &coll)) &&
+            SUCCEEDED(target_->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(0, 170)), coll, &scrim)))
+            target_->FillRectangle(rect(kSidebarW, 0, w, 170), scrim);
+        release(scrim);
+        release(coll);
+    }
 
     const float x0 = kSidebarW + kPad;
     const float contentW = std::max(0.0f, w - x0 - kPad);
@@ -217,11 +367,14 @@ void Launcher::paint() {
     drawSidebar(h);
     drawToast(w, h);
 
-    if (target_->EndDraw() == HRESULT(D2DERR_RECREATE_TARGET)) {
+    HRESULT hr = target_->EndDraw();
+    if (SUCCEEDED(hr)) hr = swap_->Present(1, 0);
+    if (hr == HRESULT(D2DERR_RECREATE_TARGET) || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         releaseDeviceResources();
         invalidate();
     }
 }
+
 
 void Launcher::drawSidebar(float h) {
     fill(rect(0, 0, kSidebarW, h), kSidebar);
@@ -326,6 +479,9 @@ void Launcher::drawSettings(float x0, float w, float h) {
         {IdSetPassthrough, L"Passthrough background",
          L"Games that ask to see your real room get this color instead.",
          kPassthroughColors[passthroughColor_].name},
+        {IdSetRoom, L"3D background",
+         L"A pre-baked sunset room. Turn it off on very slow PCs.",
+         room3d_ ? (sceneReady_ ? L"On" : L"Unavailable") : L"Off"},
         {IdSetControls, L"Controls",
          L"Keyboard and mouse stand in for the headset and controllers.",
          L"Keyboard and mouse"},
@@ -380,6 +536,10 @@ int Launcher::hitTest(float x, float y) const {
 }
 
 void Launcher::mouseMove(int x, int y) {
+    if (width_ && height_) {
+        lookTargetX_ = std::clamp(2.0f * x / float(width_) - 1.0f, -1.0f, 1.0f);
+        lookTargetY_ = std::clamp(1.0f - 2.0f * y / float(height_), -1.0f, 1.0f);
+    }
     int id = hitTest(toDip(x), toDip(y));
     if (id != hover_) {
         hover_ = id;
@@ -388,6 +548,7 @@ void Launcher::mouseMove(int x, int y) {
 }
 
 void Launcher::mouseLeave() {
+    lookTargetX_ = lookTargetY_ = 0;
     if (hover_ != IdNone) {
         hover_ = IdNone;
         invalidate();
@@ -441,6 +602,11 @@ void Launcher::onCommand(int id, bool rightButton) {
         break;
     case IdSetPassthrough:
         passthroughColor_ = (passthroughColor_ + 1) % kPassthroughCount;
+        saveSettings();
+        break;
+    case IdSetRoom:
+        room3d_ = !room3d_;
+        if (room3d_ && !sceneReady_) showToast(L"The 3D background couldn't start on this PC.");
         saveSettings();
         break;
     case IdSetControls:
@@ -513,9 +679,11 @@ void Launcher::tick() {
 void Launcher::loadSettings() {
     int v = GetPrivateProfileIntW(L"Passthrough", L"Color", 0, library::settingsFile().c_str());
     passthroughColor_ = (v >= 0 && v < kPassthroughCount) ? v : 0;
+    room3d_ = GetPrivateProfileIntW(L"Background", L"Room", 1, library::settingsFile().c_str()) != 0;
 }
 
 void Launcher::saveSettings() {
     WritePrivateProfileStringW(L"Passthrough", L"Color", std::to_wstring(passthroughColor_).c_str(),
                                library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"Background", L"Room", room3d_ ? L"1" : L"0", library::settingsFile().c_str());
 }

@@ -1,6 +1,9 @@
 // Files embedded in parallax-host.exe. Regenerate them with tools/bake_room.py.
 #include "resource_ids.h"
 
-IDR_ROOM_MESH    RCDATA "../../assets/room/room.bin"
-IDR_ROOM_TEXTURE RCDATA "../../assets/room/room.jpg"
-IDR_SKY_TEXTURE  RCDATA "../../assets/room/sky.jpg"
+IDR_ROOM_MESH       RCDATA "../../assets/room/room.bin"
+IDR_ROOM_TEXTURE    RCDATA "../../assets/room/room.jpg"
+IDR_OUTSIDE_TEXTURE RCDATA "../../assets/room/outside.jpg"
+IDR_SEA_TEXTURE     RCDATA "../../assets/room/sea.jpg"
+IDR_SKY_TEXTURE     RCDATA "../../assets/room/sky.jpg"
+IDR_VOLUME_TEXTURE  RCDATA "../../assets/room/volume.jpg"

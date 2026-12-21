@@ -1,6 +1,7 @@
-// The launcher's 3D background: a pre-baked sunset room.
-// All lighting, shadows and AO are baked into textures by tools/bake_room.py,
-// so drawing it is just textured triangles: no lights, no shading, no effects.
+// The launcher's 3D background: a pre-baked sunset room by the sea.
+// Lighting, shadows, AO, haze, the sea's reflections and the light shafts are all
+// baked into textures by tools/bake_room.py, so drawing it is just textured
+// triangles: no lights, no shading, no effects.
 #pragma once
 
 #include <windows.h>
@@ -28,6 +29,8 @@ private:
     float camPos_[3] = {};
     float camTarget_[3] = {};
     float fovY_ = 50;
+    float volumeFovY_ = 70;
+    float volumeAspect_ = 2;
     std::vector<Mesh> meshes_;
 
     ID3D11Buffer* vertices_ = nullptr;
@@ -38,5 +41,7 @@ private:
     ID3D11SamplerState* sampler_ = nullptr;
     ID3D11RasterizerState* raster_ = nullptr;
     ID3D11DepthStencilState* depth_ = nullptr;
-    ID3D11ShaderResourceView* textures_[2] = {};
+    static constexpr int kTextures = 4;
+    ID3D11ShaderResourceView* textures_[kTextures] = {};
+    ID3D11ShaderResourceView* volume_ = nullptr;
 };

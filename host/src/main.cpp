@@ -144,10 +144,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCmd) {
     if (!hwnd) return 1;
     ShowWindow(hwnd, showCmd);
 
-    MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+    // Wait for messages when nothing moves; while the camera eases, draw every frame
+    // (Present waits for the monitor's refresh, so this doesn't spin the CPU).
+    MSG msg = {};
+    for (;;) {
+        if (g_launcher.animating() && !IsIconic(hwnd)) {
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) break;
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (msg.message == WM_QUIT) break;
+            g_launcher.paint();
+        } else {
+            if (GetMessageW(&msg, nullptr, 0, 0) <= 0) break;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
     }
     CoUninitialize();
     return 0;

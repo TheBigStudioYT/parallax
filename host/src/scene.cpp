@@ -9,23 +9,37 @@
 
 namespace {
 
-template <class T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
+template <class T> void safeRelease(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
-// The shaders: transform, then output the baked texture as-is.
+// The shaders: output the baked texture, plus the baked light shafts. The shafts were
+// rendered from a fixed camera, so each surface looks them up by projecting itself
+// into that camera; that keeps them in place while the view drifts.
 const char kShader[] = R"(
-cbuffer Constants : register(b0) { row_major float4x4 viewProj; };
+cbuffer Constants : register(b0) {
+    row_major float4x4 viewProj;
+    row_major float4x4 volumeViewProj;
+};
 struct VSIn  { float3 pos : POSITION; float2 uv : TEXCOORD0; };
-struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float4 vol : TEXCOORD1; };
 VSOut vs_main(VSIn i) {
     VSOut o;
     o.pos = mul(float4(i.pos, 1.0), viewProj);
+    o.vol = mul(float4(i.pos, 1.0), volumeViewProj);
     o.uv = i.uv;
     return o;
 }
 Texture2D baked : register(t0);
+Texture2D shafts : register(t1);
 SamplerState smp : register(s0);
 float4 ps_main(VSOut i) : SV_Target {
-    return float4(baked.Sample(smp, i.uv).rgb, 1.0);
+    float3 c = baked.Sample(smp, i.uv).rgb;
+    float2 v = i.vol.xy / i.vol.w;
+    float2 uv = float2(v.x * 0.5 + 0.5, 0.5 - v.y * 0.5);
+    if (i.vol.w > 0 && all(uv > 0) && all(uv < 1)) {
+        float3 s = shafts.SampleLevel(smp, uv, 0).rgb;
+        c = 1 - (1 - c) * (1 - s);  // screen blend
+    }
+    return float4(c, 1.0);
 }
 )";
 
@@ -75,9 +89,10 @@ bool resourceBytes(int id, const BYTE** data, DWORD* size) {
 
 bool Scene::init(ID3D11Device* device) {
     release();
+    const int ids[kTextures] = {IDR_ROOM_TEXTURE, IDR_OUTSIDE_TEXTURE, IDR_SEA_TEXTURE, IDR_SKY_TEXTURE};
     ready_ = loadMesh(device) && createShaders(device) &&
-             loadTexture(device, IDR_ROOM_TEXTURE, &textures_[0]) &&
-             loadTexture(device, IDR_SKY_TEXTURE, &textures_[1]);
+             loadTexture(device, IDR_VOLUME_TEXTURE, &volume_);
+    for (int i = 0; ready_ && i < kTextures; ++i) ready_ = loadTexture(device, ids[i], &textures_[i]);
     if (!ready_) release();
     return ready_;
 }
@@ -85,16 +100,16 @@ bool Scene::init(ID3D11Device* device) {
 void Scene::release() {
     ready_ = false;
     meshes_.clear();
-    release(vertices_);
-    release(constants_);
-    release(vs_);
-    release(ps_);
-    release(layout_);
-    release(sampler_);
-    release(raster_);
-    release(depth_);
-    release(textures_[0]);
-    release(textures_[1]);
+    safeRelease(vertices_);
+    safeRelease(constants_);
+    safeRelease(vs_);
+    safeRelease(ps_);
+    safeRelease(layout_);
+    safeRelease(sampler_);
+    safeRelease(raster_);
+    safeRelease(depth_);
+    for (auto*& t : textures_) safeRelease(t);
+    safeRelease(volume_);
 }
 
 bool Scene::loadMesh(ID3D11Device* device) {
@@ -113,14 +128,15 @@ bool Scene::loadMesh(ID3D11Device* device) {
     char magic[4];
     UINT version = 0, meshCount = 0;
     if (!read(magic, 4) || std::memcmp(magic, "PRLX", 4) != 0) return false;
-    if (!read(&version, 4) || version != 1) return false;
+    if (!read(&version, 4) || version != 2) return false;
     if (!read(camPos_, 12) || !read(camTarget_, 12) || !read(&fovY_, 4)) return false;
+    if (!read(&volumeFovY_, 4) || !read(&volumeAspect_, 4)) return false;
     if (!read(&meshCount, 4) || meshCount > 16) return false;
 
     std::vector<float> all;
     for (UINT i = 0; i < meshCount; ++i) {
         UINT tex = 0, count = 0;
-        if (!read(&tex, 4) || !read(&count, 4) || tex > 1) return false;
+        if (!read(&tex, 4) || !read(&count, 4) || tex >= UINT(kTextures)) return false;
         size_t floats = size_t(count) * 5;
         size_t first = all.size() / 5;
         all.resize(all.size() + floats);
@@ -186,13 +202,13 @@ bool Scene::loadTexture(ID3D11Device* device, int resourceId, ID3D11ShaderResour
     }
 
 done:
-    release(ctx);
-    release(tex);
-    release(converter);
-    release(frame);
-    release(decoder);
-    release(stream);
-    release(wic);
+    safeRelease(ctx);
+    safeRelease(tex);
+    safeRelease(converter);
+    safeRelease(frame);
+    safeRelease(decoder);
+    safeRelease(stream);
+    safeRelease(wic);
     return ok;
 }
 
@@ -221,12 +237,12 @@ bool Scene::createShaders(ID3D11Device* device) {
         ok = SUCCEEDED(device->CreateInputLayout(layout, 2, vsBlob->GetBufferPointer(),
                                                  vsBlob->GetBufferSize(), &layout_));
     }
-    release(vsBlob);
-    release(psBlob);
+    safeRelease(vsBlob);
+    safeRelease(psBlob);
     if (!ok) return false;
 
     D3D11_BUFFER_DESC cb = {};
-    cb.ByteWidth = sizeof(Mat4);
+    cb.ByteWidth = 2 * sizeof(Mat4);
     cb.Usage = D3D11_USAGE_DEFAULT;
     cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     if (FAILED(device->CreateBuffer(&cb, nullptr, &constants_))) return false;
@@ -256,16 +272,19 @@ void Scene::draw(ID3D11DeviceContext* ctx, float aspect, float lookX, float look
     if (!ready_) return;
 
     // Parallax: slide the camera a little with the mouse while it keeps looking at the window.
-    Vec3 eye = {camPos_[0], camPos_[1], camPos_[2]};
-    Vec3 at = {camTarget_[0], camTarget_[1], camTarget_[2]};
-    Vec3 up = {0, 1, 0};
-    Vec3 fwd = normalize(sub(at, eye));
+    const Vec3 home = {camPos_[0], camPos_[1], camPos_[2]};
+    const Vec3 at = {camTarget_[0], camTarget_[1], camTarget_[2]};
+    const Vec3 up = {0, 1, 0};
+    Vec3 fwd = normalize(sub(at, home));
     Vec3 right = normalize(cross(up, fwd));
-    eye = add(eye, add(scale(right, lookX * 0.22f), scale(up, lookY * 0.10f)));
+    Vec3 eye = add(home, add(scale(right, lookX * 0.22f), scale(up, lookY * 0.10f)));
 
-    const float pi = 3.14159265f;
-    Mat4 viewProj = mul(lookAt(eye, at, up), perspective(fovY_ * pi / 180.0f, aspect, 0.05f, 200.0f));
-    ctx->UpdateSubresource(constants_, 0, nullptr, &viewProj, 0, 0);
+    const float pi = 3.14159265f, zn = 0.1f, zf = 6000.0f;
+    Mat4 m[2] = {
+        mul(lookAt(eye, at, up), perspective(fovY_ * pi / 180.0f, aspect, zn, zf)),
+        mul(lookAt(home, at, up), perspective(volumeFovY_ * pi / 180.0f, volumeAspect_, zn, zf)),
+    };
+    ctx->UpdateSubresource(constants_, 0, nullptr, m, 0, 0);
 
     UINT stride = 5 * sizeof(float), offset = 0;
     ctx->IASetInputLayout(layout_);
@@ -275,6 +294,7 @@ void Scene::draw(ID3D11DeviceContext* ctx, float aspect, float lookX, float look
     ctx->VSSetConstantBuffers(0, 1, &constants_);
     ctx->PSSetShader(ps_, nullptr, 0);
     ctx->PSSetSamplers(0, 1, &sampler_);
+    ctx->PSSetShaderResources(1, 1, &volume_);
     ctx->RSSetState(raster_);
     ctx->OMSetDepthStencilState(depth_, 0);
     ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);

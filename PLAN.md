@@ -117,6 +117,13 @@ Also in this phase: the compat database and a test matrix of open-source and sel
 
 **Done when:** a test app that visualizes the body-tracking API shows correct full-body motion from (a) SlimeVR and (b) a single webcam.
 
+### Launcher background (done, v0.2.0)
+
+A pre-baked 3D sunset room by the sea, drawn behind the launcher. `tools/bake_room.py`
+bakes all lighting, shadows, AO, haze, sea reflections (with real 3D swells) and
+the window light shafts into textures with Blender Cycles; the launcher draws only
+textured triangles (Direct3D 11) and moves the camera slightly with the mouse.
+
 ### Phase 5: Usability (ongoing)
 
 - Launcher: add APK → check compatibility → one-click launch.

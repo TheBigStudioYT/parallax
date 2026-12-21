@@ -1,22 +1,29 @@
-"""Builds the Parallax launcher's sunset room in Blender and bakes it.
+"""Builds the Parallax launcher's sunset scene in Blender and bakes it.
 
-Everything expensive (sunlight, sky light, bounce light, soft shadows, ambient
-occlusion, procedural materials) is calculated here, once, with Cycles.
-The launcher then only draws textured triangles.
+Everything expensive is calculated here, once, with Cycles: sunlight, sky
+light, bounce light, soft shadows, ambient occlusion, procedural materials,
+distance haze, the sun's reflection on the sea, and the light shafts through
+the window. The launcher then only draws textured triangles.
 
 Outputs (in assets/room/):
-  room.bin  - camera + triangle meshes (see "File format" below)
-  room.jpg  - baked atlas for the room (materials x lighting, tone-mapped)
-  sky.jpg   - the view outside: sky, sun, hills, sea
+  room.bin     - cameras + triangle meshes (see "File format" below)
+  room.jpg     - room atlas (materials x lighting)
+  outside.jpg  - hills and islands atlas
+  sea.jpg      - the sea, baked as seen from the camera (sun reflection included)
+  sky.jpg      - sky dome
+  volume.jpg   - light shafts (haze lit by the sun), rendered from a wide camera;
+                 the launcher projects it onto everything with that camera
 
 Run with the Blender Python module (pip install bpy) or inside Blender:
   python tools/bake_room.py [--quick]
 
 File format (little-endian):
-  char[4] "PRLX", u32 version=1
+  char[4] "PRLX", u32 version=2
   f32[3] camera position, f32[3] camera target, f32 vertical fov (degrees)
+  f32 volume camera vertical fov (degrees), f32 volume camera aspect
+      (the volume camera sits at the camera position and looks at the target)
   u32 mesh count, then per mesh:
-    u32 texture (0 = room.jpg, 1 = sky.jpg), u32 vertex count,
+    u32 texture (0 room, 1 outside, 2 sea, 3 sky), u32 vertex count,
     vertex count x (f32 x, y, z, u, v)   -- non-indexed triangles
   Coordinates are Y-up, left-handed (Direct3D). UV origin is top-left.
 """
@@ -32,33 +39,49 @@ import numpy as np
 from mathutils import Matrix, Vector
 
 QUICK = "--quick" in sys.argv
+ROOM_ONLY = "--room-only" in sys.argv  # re-bake just the room texture; keep the other files
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "assets", "room")
 
 ALBEDO_RES = 1024 if QUICK else 2048
 LIGHT_RES = 512 if QUICK else 1024
 LIGHT_SAMPLES = 32 if QUICK else 512
+OUTSIDE_RES = 512 if QUICK else 1024
+OUTSIDE_SAMPLES = 16 if QUICK else 256
+SEA_RES = (1024, 512) if QUICK else (2048, 1024)
+SEA_SAMPLES = 16 if QUICK else 128
+VOLUME_RES = (640, 320) if QUICK else (1280, 640)
+VOLUME_SAMPLES = 32 if QUICK else 512
 EXPOSURE = 1.0
 
-# Camera (Blender coordinates: Z up, meters)
+# Camera (Blender coordinates: Z up, meters). The room's floor is at z = 0;
+# the house stands on a hill, so the sea is well below.
 CAM_POS = Vector((-2.6, -3.9, 1.45))
-CAM_TARGET = Vector((1.2, 3.0, 1.35))
-CAM_FOV_DEG = 52.0
+CAM_TARGET = Vector((-1.3, 3.0, 1.25))
+CAM_FOV_DEG = 46.0
+VOLUME_FOV_DEG = 72.0   # wider than the view, so parallax and wide windows stay covered
+VOLUME_ASPECT = 2.0
+SEA_Z = -7.0
 
-# Sun: low over the sea, a little left of the view's center.
-SUN_ELEVATION = math.radians(7.0)
-SUN_AZIMUTH = Vector((0.42, 1.0, 0.0)).normalized()  # direction toward the sun, flat
-SUN_DIR = Vector((SUN_AZIMUTH.x * math.cos(SUN_ELEVATION),
-                  SUN_AZIMUTH.y * math.cos(SUN_ELEVATION),
+# Sun: low over the sea, just above the top of the window as seen from the camera,
+# so its light comes down through the window in shafts in front of the camera.
+SUN_ELEVATION = math.radians(11.0)
+SUN_AZIMUTH = math.radians(30.0)  # from +y toward +x
+SUN_DIR = Vector((math.sin(SUN_AZIMUTH) * math.cos(SUN_ELEVATION),
+                  math.cos(SUN_AZIMUTH) * math.cos(SUN_ELEVATION),
                   math.sin(SUN_ELEVATION)))
+SUN_COLOR = (1.0, 0.40, 0.10)
 
-# The outside view is a big emissive plane at y = SKY_Y.
-SKY_Y = 45.0
-SKY_X = (-20.0, 55.0)
-SKY_Z = (-12.0, 22.0)
-SKY_RES = (2048, 928)
-HORIZON_Z = CAM_POS.z
+# Sky dome: a patch of sphere around the camera, covering what the window shows.
+DOME_RADIUS = 2800.0
+DOME_AZ = (math.radians(-40), math.radians(85))
+DOME_EL = (math.radians(-6), math.radians(45))
+DOME_RES = (2048, 1024)
 
+# Haze: far things fade toward this color (also the sky color at the horizon).
+HAZE_COLOR = (1.0, 0.36, 0.10)
+HAZE_STRENGTH = 1.1
+HAZE_DISTANCE = 1500.0
 
 # ---------------------------------------------------------------------------
 # Scene setup
@@ -69,9 +92,10 @@ def reset_scene():
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
     scene.cycles.samples = LIGHT_SAMPLES
+    scene.cycles.volume_bounces = 0
     scene.cycles.max_bounces = 6
     scene.cycles.diffuse_bounces = 4
-    scene.cycles.glossy_bounces = 0
+    scene.cycles.glossy_bounces = 1
     scene.cycles.use_denoising = False
     return scene
 
@@ -315,9 +339,9 @@ def build_room(materials):
     b.cylinder((0.25, 0.8, 0.43), 0.05, 0.045, 0.1, "pot", segments=16)
 
     # Floor lamp (left of the sofa)
-    b.cylinder((-2.35, -0.6, 0), 0.18, 0.16, 0.03, "black", segments=20)
-    b.cylinder((-2.35, -0.6, 0.03), 0.015, 0.015, 1.45, "black", segments=8)
-    b.cylinder((-2.35, -0.6, 1.45), 0.26, 0.17, 0.32, "shade", segments=24, cap=False)
+    b.cylinder((-3.45, -1.6, 0), 0.18, 0.16, 0.03, "black", segments=20)
+    b.cylinder((-3.45, -1.6, 0.03), 0.015, 0.015, 1.45, "black", segments=8)
+    b.cylinder((-3.45, -1.6, 1.45), 0.26, 0.17, 0.32, "shade", segments=24, cap=False)
 
     # Plant in the window corner
     px, py = 3.25, 2.35
@@ -355,103 +379,291 @@ def build_room(materials):
 
 
 # ---------------------------------------------------------------------------
-# The outside: one emissive plane with a painted sky (linear radiance).
+# Small numpy helpers
 
 def smoothstep(a, b, x):
     t = np.clip((x - a) / (b - a), 0, 1)
     return t * t * (3 - 2 * t)
 
 
-def sky_radiance():
-    w, h = SKY_RES
-    xs = np.linspace(SKY_X[0], SKY_X[1], w)
-    zs = np.linspace(SKY_Z[1], SKY_Z[0], h)  # row 0 = top
-    X, Z = np.meshgrid(xs, zs)
+def value_noise(x, y, seed, scale):
+    """Smooth 2D value noise in -1..1 (x, y arrays in meters)."""
+    rng = np.random.default_rng(seed)
+    grid = rng.uniform(-1, 1, (257, 257))
+    gx, gy = x / scale, y / scale
+    ix, iy = np.floor(gx).astype(int), np.floor(gy).astype(int)
+    fx, fy = gx - ix, gy - iy
+    fx, fy = fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy)
+    ix, iy = ix % 256, iy % 256
+    a, b = grid[ix, iy], grid[ix + 1, iy]
+    c, d = grid[ix, iy + 1], grid[ix + 1, iy + 1]
+    return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
 
-    # Where the sun lands on the plane, seen from the camera.
-    t = (SKY_Y - CAM_POS.y) / SUN_DIR.y
-    sun_x = CAM_POS.x + SUN_DIR.x * t
-    sun_z = CAM_POS.z + SUN_DIR.z * t
 
-    up = np.clip((Z - HORIZON_Z) / 20.0, 0, 1)
-    horizon = np.array([1.00, 0.42, 0.14]) * 2.6
-    middle = np.array([0.85, 0.30, 0.40]) * 1.1
-    top = np.array([0.16, 0.12, 0.34]) * 0.7
-    a = smoothstep(0.0, 0.25, up)[..., None]
-    b = smoothstep(0.2, 0.9, up)[..., None]
-    sky = horizon * (1 - a) + middle * a
-    sky = sky * (1 - b) + top * b
+def fbm(x, y, seed, scale, octaves=5):
+    total, amp, norm = 0.0, 1.0, 0.0
+    for i in range(octaves):
+        total = total + amp * value_noise(x, y, seed + i, scale / (2 ** i))
+        norm += amp
+        amp *= 0.5
+    return total / norm
 
-    d = np.sqrt((X - sun_x) ** 2 + ((Z - sun_z) * 1.15) ** 2)
-    glow = np.exp(-d / 5.0)[..., None] * np.array([1.0, 0.55, 0.25]) * 3.0
-    glow += np.exp(-d / 1.6)[..., None] * np.array([1.0, 0.7, 0.4]) * 5.0
-    sky = sky + glow
-    disk = smoothstep(1.15, 0.95, d)[..., None]
-    sky = sky * (1 - disk) + np.array([1.0, 0.82, 0.55]) * 40.0 * disk
 
-    # Soft cloud streaks
-    rng = np.random.default_rng(7)
-    clouds = np.zeros_like(X)
-    for _ in range(9):
-        cz = rng.uniform(HORIZON_Z + 2.5, HORIZON_Z + 14)
-        cx = rng.uniform(SKY_X[0], SKY_X[1])
-        length = rng.uniform(10, 26)
-        thick = rng.uniform(0.18, 0.45)
-        wobble = 0.35 * np.sin(X * rng.uniform(0.2, 0.5) + rng.uniform(0, 6))
-        band = np.exp(-((Z - cz - wobble) / thick) ** 2) * np.exp(-((X - cx) / length) ** 2)
-        clouds = np.maximum(clouds, band)
-    lit = np.exp(-np.sqrt((X - sun_x) ** 2 + (Z - sun_z) ** 2) / 18.0)
-    cloud_col = np.array([1.0, 0.45, 0.35])[None, None] * (0.6 + 2.5 * lit[..., None])
-    sky = sky * (1 - 0.8 * clouds[..., None]) + cloud_col * 0.8 * clouds[..., None]
-
-    # Sea below the horizon, with the sun's reflection
-    below = Z < HORIZON_Z
-    depth = np.clip((HORIZON_Z - Z) / 12.0, 0, 1)
-    sea = (np.array([0.30, 0.12, 0.16]) * (1 - depth[..., None])
-           + np.array([0.06, 0.03, 0.08]) * depth[..., None])
-    ripples = 0.5 + 0.5 * np.sin(Z * 9.0 + np.sin(X * 0.7) * 2.0) * np.sin(X * 1.3 + Z * 2.0)
-    path_w = 0.8 + 2.8 * depth
-    path = np.exp(-((X - sun_x) / path_w) ** 2) * (0.25 + 0.75 * ripples ** 3)
-    sea = sea + path[..., None] * np.array([1.0, 0.6, 0.3]) * 3.5 * (1 - 0.6 * depth[..., None])
-    sky = np.where(below[..., None], sea, sky)
-
-    # Hills on the left, in two layers of silhouette
-    def ridge(seed, base, amp, scale):
-        r = np.random.default_rng(seed)
-        y = np.zeros_like(xs)
-        for k in range(5):
-            y += r.uniform(0.4, 1.0) / (k + 1) * np.sin(xs / scale * (k + 1) * 1.7 + r.uniform(0, 6))
-        return base + amp * y
-
-    fade = smoothstep(14.0, 2.0, xs)  # hills only left of the sun
-    far_top = HORIZON_Z + 0.2 + (ridge(3, 1.6, 0.9, 7.0) - 0.2) * fade
-    near_top = HORIZON_Z - 0.1 + (ridge(11, 1.0, 0.8, 4.0) + 0.1) * smoothstep(4.0, -6.0, xs)
-    far = (Z < far_top[None, :]) & (Z > HORIZON_Z - 0.6)
-    near = (Z < near_top[None, :]) & (Z > HORIZON_Z - 1.2)
-    sky = np.where(far[..., None], np.array([0.33, 0.13, 0.20]) * 0.9, sky)
-    sky = np.where(near[..., None], np.array([0.10, 0.04, 0.08]), sky)
-    return sky.astype(np.float32)
+def tonemap(rgb):
+    x = rgb * EXPOSURE
+    a, b, c, d, e = 2.51, 0.03, 2.43, 0.59, 0.14  # ACES approximation
+    y = np.clip((x * (a * x + b)) / (x * (c * x + d) + e), 0, 1)
+    return np.where(y <= 0.0031308, 12.92 * y, 1.055 * np.power(y, 1 / 2.4) - 0.055)
 
 
 def float_image(name, rgb):
     h, w, _ = rgb.shape
     img = bpy.data.images.new(name, w, h, float_buffer=True, alpha=False)
     rgba = np.concatenate([rgb, np.ones((h, w, 1), np.float32)], axis=2)
-    img.pixels.foreach_set(rgba[::-1].ravel())  # Blender rows go bottom-up
+    img.pixels.foreach_set(rgba[::-1].astype(np.float32).ravel())  # Blender rows go bottom-up
     return img
 
 
-def build_sky(sky_rgb):
-    mesh = bpy.data.meshes.new("Sky")
-    v = [(SKY_X[0], SKY_Y, SKY_Z[0]), (SKY_X[1], SKY_Y, SKY_Z[0]),
-         (SKY_X[1], SKY_Y, SKY_Z[1]), (SKY_X[0], SKY_Y, SKY_Z[1])]
-    mesh.from_pydata(v, [], [(0, 3, 2, 1)])  # faces the room (-y)
-    uv = mesh.uv_layers.new(name="UVMap")
-    for loop, (u, vv) in zip(uv.data, [(0, 0), (0, 1), (1, 1), (1, 0)]):
-        loop.uv = (u, vv)
-    obj = bpy.data.objects.new("Sky", mesh)
+def save_jpeg(rgb_display, path, quality=90):
+    h, w, _ = rgb_display.shape
+    img = bpy.data.images.new(os.path.basename(path), w, h, alpha=False)
+    rgba = np.concatenate([rgb_display, np.ones((h, w, 1), np.float32)], axis=2)
+    img.pixels.foreach_set(rgba[::-1].astype(np.float32).ravel())
+    img.filepath_raw = path
+    img.file_format = "JPEG"
+    bpy.context.scene.render.image_settings.quality = quality
+    img.save()
+    print("wrote", path)
+
+
+# ---------------------------------------------------------------------------
+# Outside: hills, islands, sea, sky dome
+
+def hazy(name, color, roughness=1.0, builder=None):
+    """A material that fades into HAZE_COLOR with distance from the camera (baked in)."""
+    mat = node_material(name)
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    bsdf = next(n for n in nodes if n.type == "BSDF_PRINCIPLED")
+    out = next(n for n in nodes if n.type == "OUTPUT_MATERIAL")
+    bsdf.inputs["Base Color"].default_value = (*color, 1.0)
+    bsdf.inputs["Roughness"].default_value = roughness
+    if builder:
+        builder(nodes, links, bsdf)
+
+    dist = nodes.new("ShaderNodeVectorMath")
+    dist.operation = "DISTANCE"
+    links.new(coords(nodes), dist.inputs[0])
+    dist.inputs[1].default_value = CAM_POS
+    div = nodes.new("ShaderNodeMath")
+    div.operation = "MULTIPLY"
+    div.inputs[1].default_value = -1.0 / HAZE_DISTANCE
+    links.new(dist.outputs["Value"], div.inputs[0])
+    exp = nodes.new("ShaderNodeMath")
+    exp.operation = "EXPONENT"
+    links.new(div.outputs["Value"], exp.inputs[0])
+    fac = nodes.new("ShaderNodeMath")
+    fac.operation = "SUBTRACT"
+    fac.inputs[0].default_value = 1.0
+    links.new(exp.outputs["Value"], fac.inputs[1])
+
+    emit = nodes.new("ShaderNodeEmission")
+    emit.inputs["Color"].default_value = (*HAZE_COLOR, 1.0)
+    emit.inputs["Strength"].default_value = HAZE_STRENGTH
+    mix = nodes.new("ShaderNodeMixShader")
+    links.new(fac.outputs["Value"], mix.inputs["Fac"])
+    links.new(bsdf.outputs["BSDF"], mix.inputs[1])
+    links.new(emit.outputs["Emission"], mix.inputs[2])
+    links.new(mix.outputs["Shader"], out.inputs["Surface"])
+    return mat
+
+
+def sea_waves(nodes, links, bsdf):
+    mapping = nodes.new("ShaderNodeMapping")
+    mapping.inputs["Scale"].default_value = (0.35, 1.6, 1.0)  # waves run across the view
+    links.new(coords(nodes), mapping.inputs["Vector"])
+    noise = nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 0.9
+    noise.inputs["Detail"].default_value = 8.0
+    noise.inputs["Roughness"].default_value = 0.6
+    links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+    bump = nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.35
+    links.new(noise.outputs["Fac"], bump.inputs["Height"])
+    links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+
+
+def land_color(nodes, links, bsdf):
+    noise = nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 0.02
+    noise.inputs["Detail"].default_value = 6.0
+    links.new(coords(nodes), noise.inputs["Vector"])
+    ramp = nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].position = 0.4
+    ramp.color_ramp.elements[0].color = (0.10, 0.11, 0.05, 1)
+    ramp.color_ramp.elements[1].position = 0.65
+    ramp.color_ramp.elements[1].color = (0.20, 0.13, 0.07, 1)
+    links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+    links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+
+
+def grid_bmesh(X, Y, Z, U=None, V=None, smooth=True):
+    """A bmesh from 2D arrays of vertex positions, with optional UVs (0..1)."""
+    bm = bmesh.new()
+    rows, cols = X.shape
+    verts = [[bm.verts.new((float(X[r, c]), float(Y[r, c]), float(Z[r, c]))) for c in range(cols)]
+             for r in range(rows)]
+    uv_layer = bm.loops.layers.uv.new("UVMap") if U is not None else None
+    for r in range(rows - 1):
+        for c in range(cols - 1):
+            quad = [verts[r][c], verts[r][c + 1], verts[r + 1][c + 1], verts[r + 1][c]]
+            f = bm.faces.new(quad)
+            f.smooth = smooth
+            if uv_layer is not None:
+                for loop, (rr, cc) in zip(f.loops, [(r, c), (r, c + 1), (r + 1, c + 1), (r + 1, c)]):
+                    loop[uv_layer].uv = (float(U[rr, cc]), float(V[rr, cc]))
+    bm.normal_update()
+    # Make faces point up (or toward the camera for the dome; flipped by the caller).
+    for f in bm.faces:
+        if f.normal.z < 0:
+            f.normal_flip()
+    return bm
+
+
+def link_object(name, bm, materials):
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    bm.free()
+    for m in materials:
+        mesh.materials.append(m)
+    obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
-    obj.visible_shadow = False  # don't block the sun, which sits behind it
+    return obj
+
+
+def build_outside():
+    mats = {"land": hazy("Land", (0.15, 0.12, 0.06), builder=land_color),
+            "rock": hazy("Rock", (0.11, 0.085, 0.07))}
+    b = Builder(mats)
+
+    # A coastline of hills on the left, from 250 m to 1.8 km away.
+    n = 72 if not QUICK else 40
+    xs = np.linspace(-450, 520, n)
+    ys = np.linspace(250, 1900, n)
+    X, Y = np.meshgrid(xs, ys)
+    slope = (X - CAM_POS.x) / (Y - CAM_POS.y)
+    land = smoothstep(0.30, 0.05, slope)
+    ridge = 0.55 + 0.45 * fbm(X, Y, 3, 600)
+    Z = SEA_Z - 12 + land * (14 + 70 * ridge * smoothstep(250, 900, Y) + 22 * ridge)
+    b._merge(grid_bmesh(X, Y, Z), "land")
+
+    # Two rocky islands; the near one sits on the sun's path.
+    rng = np.random.default_rng(5)
+    for (cx, cy, r, h) in [(72.0, 175.0, 34.0, 7.0), (175.0, 390.0, 55.0, 12.0), (-28.0, 125.0, 12.0, 3.0)]:
+        bm = bmesh.new()
+        bmesh.ops.create_icosphere(bm, subdivisions=3, radius=1.0)
+        for v in bm.verts:
+            nx, ny = np.array(v.co.x * 2.5 + cx), np.array(v.co.y * 2.5 + cy)
+            spread = 1 + 0.35 * float(value_noise(nx, ny, 9, 1.0))
+            rough = 0.55 + 0.9 * max(0.0, float(fbm(nx * 3, ny * 3, 21, 1.0, 3)) + 0.3)
+            v.co.x *= r * spread
+            v.co.y *= r * spread * 0.55
+            v.co.z = max(v.co.z, -0.3) ** 1.6 * h * rough if v.co.z > 0 else v.co.z * 2
+        bmesh.ops.translate(bm, vec=(cx, cy, SEA_Z), verts=bm.verts)
+        b._merge(bm, "rock")
+    return b.to_object("Outside")
+
+
+def sea_swell(X, Y, D):
+    """Wave heights (meters): a few long swells plus choppy noise, fading with distance
+    (far away the mesh is too coarse for waves, and they'd be invisible anyway)."""
+    h = np.zeros_like(X)
+    rng = np.random.default_rng(13)
+    for i in range(5):
+        ang = math.radians(rng.uniform(-35, 35))  # mostly rolling toward the shore
+        wavelength = rng.uniform(14, 40)
+        amp = rng.uniform(0.16, 0.40)
+        k = 2 * math.pi / wavelength
+        phase = (X * math.sin(ang) + Y * math.cos(ang)) * k + rng.uniform(0, 6.3)
+        h += amp * (np.sin(phase) + 0.25 * np.sin(2 * phase + 1.0))
+    h += 0.18 * fbm(X, Y, 31, 18.0, 4)
+    return h * np.exp(-D / 650.0)
+
+
+def build_sea():
+    """Rows spaced geometrically with distance, so texels are spread evenly on screen."""
+    rows, cols = (64, 32) if QUICK else (130, 64)
+    d0, d1 = 25.0, 2700.0
+    t = np.linspace(0, 1, rows)
+    dist = d0 * (d1 / d0) ** t
+    s = np.linspace(-0.5, 1.35, cols)
+    D, Sl = np.meshgrid(dist, s, indexing="ij")
+    X = CAM_POS.x + Sl * D
+    Y = CAM_POS.y + D
+    Z = SEA_Z + sea_swell(X, Y, D)
+    U = np.broadcast_to(np.linspace(0, 1, cols)[None, :], X.shape)
+    V = np.broadcast_to(t[:, None], X.shape)
+    mat = hazy("Sea", (0.012, 0.02, 0.03), roughness=0.16, builder=sea_waves)
+    return link_object("Sea", grid_bmesh(X, Y, Z, U, V), [mat])
+
+
+def sky_radiance():
+    """Sky dome texture over (azimuth, elevation); row 0 = top. Linear radiance."""
+    w, h = DOME_RES
+    az = np.linspace(DOME_AZ[0], DOME_AZ[1], w)
+    el = np.linspace(DOME_EL[1], DOME_EL[0], h)
+    A, E = np.meshgrid(az, el)
+    dirs = np.stack([np.sin(A) * np.cos(E), np.cos(A) * np.cos(E), np.sin(E)], axis=-1)
+    sun = np.array(SUN_DIR)
+    ang = np.degrees(np.arccos(np.clip(dirs @ sun, -1, 1)))
+    e = np.degrees(E)
+
+    horizon = np.array(HAZE_COLOR) * HAZE_STRENGTH
+    amber = np.array([1.0, 0.50, 0.16]) * 1.1
+    dusk = np.array([0.62, 0.22, 0.14]) * 0.65
+    top = np.array([0.20, 0.08, 0.10]) * 0.5
+    t1 = smoothstep(0.0, 6.0, e)[..., None]
+    t2 = smoothstep(5.0, 20.0, e)[..., None]
+    t3 = smoothstep(18.0, 42.0, e)[..., None]
+    sky = horizon * (1 - t1) + amber * t1
+    sky = sky * (1 - t2) + dusk * t2
+    sky = sky * (1 - t3) + top * t3
+
+    sky = sky + np.exp(-ang / 7.0)[..., None] * np.array([1.0, 0.42, 0.10]) * 3.5
+    sky = sky + np.exp(-ang / 1.8)[..., None] * np.array([1.0, 0.62, 0.28]) * 6.0
+    disk = smoothstep(1.0, 0.8, ang)[..., None]
+    sky = sky * (1 - disk) + np.array([1.0, 0.80, 0.50]) * 45.0 * disk
+
+    # Thin cloud streaks, lit from below by the sun
+    rng = np.random.default_rng(7)
+    clouds = np.zeros_like(e)
+    ad = np.degrees(A)
+    for _ in range(11):
+        ce = rng.uniform(2.5, 20)
+        ca = rng.uniform(-30, 80)
+        length = rng.uniform(8, 26)
+        thick = rng.uniform(0.25, 0.8)
+        wob = 0.5 * np.sin(ad * rng.uniform(0.15, 0.4) + rng.uniform(0, 6))
+        band = np.exp(-((e - ce - wob) / thick) ** 2) * np.exp(-((ad - ca) / length) ** 2)
+        clouds = np.maximum(clouds, band)
+    lit = np.exp(-ang / 25.0)[..., None]
+    cloud_col = np.array([1.0, 0.38, 0.12]) * (0.5 + 3.0 * lit)
+    sky = sky * (1 - 0.85 * clouds[..., None]) + cloud_col * 0.85 * clouds[..., None]
+
+    sky = np.where((e < 0)[..., None], horizon, sky)
+    return sky.astype(np.float32)
+
+
+def build_dome(sky_rgb):
+    na, ne = (64, 32) if QUICK else (96, 48)
+    az = np.linspace(DOME_AZ[0], DOME_AZ[1], na)
+    el = np.linspace(DOME_EL[0], DOME_EL[1], ne)
+    A, E = np.meshgrid(az, el, indexing="ij")
+    X = CAM_POS.x + DOME_RADIUS * np.sin(A) * np.cos(E)
+    Y = CAM_POS.y + DOME_RADIUS * np.cos(A) * np.cos(E)
+    Z = CAM_POS.z + DOME_RADIUS * np.sin(E)
+    U = (A - DOME_AZ[0]) / (DOME_AZ[1] - DOME_AZ[0])
+    V = (E - DOME_EL[0]) / (DOME_EL[1] - DOME_EL[0])  # v = 0 at the bottom of the image
+    bm = grid_bmesh(X, Y, Z, U, V)
 
     mat = node_material("SkyMat")
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
@@ -462,15 +674,16 @@ def build_sky(sky_rgb):
     out = nodes.new("ShaderNodeOutputMaterial")
     links.new(tex.outputs["Color"], emit.inputs["Color"])
     links.new(emit.outputs["Emission"], out.inputs["Surface"])
-    mesh.materials.append(mat)
+    obj = link_object("Sky", bm, [mat])
+    obj.visible_shadow = False  # don't block the sun, which sits behind it
     return obj
 
 
 def build_lights():
     sun = bpy.data.lights.new("Sun", type="SUN")
-    sun.energy = 5.0
-    sun.color = (1.0, 0.56, 0.30)
-    sun.angle = math.radians(1.2)
+    sun.energy = 5.5
+    sun.color = SUN_COLOR
+    sun.angle = math.radians(1.0)
     obj = bpy.data.objects.new("Sun", sun)
     obj.rotation_euler = (-SUN_DIR).to_track_quat("-Z", "Y").to_euler()
     bpy.context.scene.collection.objects.link(obj)
@@ -481,9 +694,40 @@ def build_lights():
     except Exception:
         pass
     bg = next(n for n in world.node_tree.nodes if n.type == "BACKGROUND")
-    bg.inputs["Color"].default_value = (0.20, 0.10, 0.16, 1)
-    bg.inputs["Strength"].default_value = 1.0
+    bg.inputs["Color"].default_value = (0.30, 0.12, 0.06, 1)
+    bg.inputs["Strength"].default_value = 0.6
     bpy.context.scene.world = world
+
+
+def make_camera(name, fov_deg, aspect):
+    cam = bpy.data.cameras.new(name)
+    cam.sensor_fit = "VERTICAL"
+    cam.angle_y = math.radians(fov_deg)
+    cam.clip_start = 0.05
+    cam.clip_end = 10000
+    obj = bpy.data.objects.new(name, cam)
+    obj.location = CAM_POS
+    obj.rotation_euler = (CAM_TARGET - CAM_POS).to_track_quat("-Z", "Y").to_euler()
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+def build_fog():
+    """Thin haze filling the room, so the sunlight shows up as shafts."""
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    bmesh.ops.scale(bm, vec=(7.98, 8.2, 3.18), verts=bm.verts)
+    bmesh.ops.translate(bm, vec=(0, -0.9, 1.6), verts=bm.verts)
+    mat = node_material("Fog")
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    nodes.clear()
+    vol = nodes.new("ShaderNodeVolumePrincipled")
+    vol.inputs["Density"].default_value = 0.045
+    vol.inputs["Anisotropy"].default_value = 0.45
+    vol.inputs["Color"].default_value = (1.0, 0.92, 0.85, 1)
+    out = nodes.new("ShaderNodeOutputMaterial")
+    links.new(vol.outputs["Volume"], out.inputs["Volume"])
+    return link_object("Fog", bm, [mat])
 
 
 # ---------------------------------------------------------------------------
@@ -491,7 +735,8 @@ def build_lights():
 
 def unwrap(obj):
     bpy.context.view_layer.objects.active = obj
-    obj.select_set(True)
+    for o in bpy.context.scene.objects:
+        o.select_set(o == obj)
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=0.004,
@@ -511,61 +756,110 @@ def set_bake_target(obj, image):
         nodes.active = node
 
 
-def bake(obj, kind, res, samples, passes):
+def run_bake(obj, name, size, samples, kind, view_from="ABOVE_SURFACE", **passes):
     scene = bpy.context.scene
     scene.cycles.samples = samples
-    img = bpy.data.images.new(kind, res, res, float_buffer=True, alpha=False)
+    w, h = size if isinstance(size, tuple) else (size, size)
+    img = bpy.data.images.new(name, w, h, float_buffer=True, alpha=False)
     set_bake_target(obj, img)
     bk = scene.render.bake
-    bk.margin = 6 if res <= 1024 else 10
-    bk.use_pass_direct = "DIRECT" in passes
-    bk.use_pass_indirect = "INDIRECT" in passes
-    bk.use_pass_color = "COLOR" in passes
-    for o in bpy.context.scene.objects:
+    bk.margin = 8
+    bk.view_from = view_from
+    for key in ("direct", "indirect", "color", "diffuse", "glossy", "transmission", "emit"):
+        setattr(bk, "use_pass_" + key, passes.get(key, False))
+    for o in scene.objects:
         o.select_set(o == obj)
     bpy.context.view_layer.objects.active = obj
-    print(f"baking {kind} at {res}x{res}, {samples} samples...", flush=True)
-    bpy.ops.object.bake(type="DIFFUSE")
-    px = np.empty(res * res * 4, np.float32)
+    print(f"baking {name} ({kind}) at {w}x{h}, {samples} samples...", flush=True)
+    bpy.ops.object.bake(type=kind)
+    px = np.empty(w * h * 4, np.float32)
     img.pixels.foreach_get(px)
-    return px.reshape(res, res, 4)[::-1, :, :3]  # top row first
+    return px.reshape(h, w, 4)[::-1, :, :3]  # top row first
+
+
+def shifted(img, dy, dx):
+    return np.roll(np.roll(img, dy, axis=0), dx, axis=1)
+
+
+def clean_lightmap(light):
+    """Removes sampling noise from the baked room lighting, keeping shadow edges sharp.
+    1) Fireflies: a texel much brighter than its neighbours is pulled down to them.
+    2) Edge-aware smoothing: neighbours count only if their brightness is similar."""
+    lum = lambda a: a @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+    stack = np.stack([shifted(light, dy, dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1)])
+    median = np.median(stack, axis=0)
+    del stack
+    ratio = lum(light) / np.maximum(lum(median), 1e-4)
+    light = np.where((ratio > 2.0)[..., None], median, light)
+
+    l0 = lum(light)
+    total = np.zeros_like(light)
+    weight = np.zeros_like(l0)
+    for dy in range(-3, 4):
+        for dx in range(-3, 4):
+            n = shifted(light, dy, dx)
+            ln = lum(n)
+            w = np.exp(-(dy * dy + dx * dx) / (2 * 2.0 ** 2))
+            w = w * np.exp(-((ln - l0) / (0.12 * l0 + 0.01)) ** 2)
+            total += n * w[..., None]
+            weight += w
+    return total / weight[..., None]
 
 
 def upscale(img, factor):
     if factor == 1:
         return img
     big = np.repeat(np.repeat(img, factor, axis=0), factor, axis=1)
-    # light blur to hide the blockiness
-    k = np.array([1, 2, 1], np.float32) / 4
+    k = (0.25, 0.5, 0.25)  # light blur to hide the blockiness
     for axis in (0, 1):
-        big = (np.roll(big, 1, axis) * k[0] + big * k[1] + np.roll(big, -1, axis) * k[2])
+        big = np.roll(big, 1, axis) * k[0] + big * k[1] + np.roll(big, -1, axis) * k[2]
     return big
 
 
-def tonemap(rgb):
-    x = rgb * EXPOSURE
-    a, b, c, d, e = 2.51, 0.03, 2.43, 0.59, 0.14  # ACES approximation
-    y = np.clip((x * (a * x + b)) / (x * (c * x + d) + e), 0, 1)
-    return np.where(y <= 0.0031308, 12.92 * y, 1.055 * np.power(y, 1 / 2.4) - 0.055)
+def gaussian_blur(img, sigma):
+    """Separable Gaussian blur (edges clamped)."""
+    r = int(math.ceil(sigma * 3))
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+    k /= k.sum()
+    for axis in (0, 1):
+        pad = [(0, 0)] * img.ndim
+        pad[axis] = (r, r)
+        p = np.pad(img, pad, mode="edge")
+        n = img.shape[axis]
+        img = sum(w * np.take(p, np.arange(i, i + n), axis=axis) for i, w in enumerate(k))
+    return img
 
 
-def save_jpeg(rgb_display, path, quality=90):
-    h, w, _ = rgb_display.shape
-    img = bpy.data.images.new(os.path.basename(path), w, h, alpha=False)
-    rgba = np.concatenate([rgb_display, np.ones((h, w, 1), np.float32)], axis=2)
-    img.pixels.foreach_set(rgba[::-1].astype(np.float32).ravel())
-    img.filepath_raw = path
-    img.file_format = "JPEG"
+def render_view(camera, size, samples, path):
     scene = bpy.context.scene
-    scene.render.image_settings.quality = quality
-    img.save()
+    scene.camera = camera
+    scene.cycles.samples = samples
+    scene.render.resolution_x, scene.render.resolution_y = size
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "OPEN_EXR"
+    scene.render.image_settings.color_depth = "32"
+    scene.render.filepath = path
+    scene.cycles.use_denoising = True
+    try:
+        scene.cycles.denoiser = "OPENIMAGEDENOISE"
+    except Exception:
+        pass
+    print(f"rendering {os.path.basename(path)} at {size[0]}x{size[1]}...", flush=True)
+    bpy.ops.render.render(write_still=True)
+    img = bpy.data.images.load(path)
+    w, h = img.size
+    px = np.empty(w * h * 4, np.float32)
+    img.pixels.foreach_get(px)
+    bpy.data.images.remove(img)
+    os.remove(path)
+    return px.reshape(h, w, 4)[::-1, :, :3]
 
 
 # ---------------------------------------------------------------------------
 # Export
 
 def to_d3d(v):
-    return (v.x, v.z, v.y)  # Blender (Z-up, right-handed) -> D3D (Y-up, left-handed)
+    return (v[0], v[2], v[1])  # Blender (Z-up, right-handed) -> D3D (Y-up, left-handed)
 
 
 def triangles(obj):
@@ -581,14 +875,15 @@ def triangles(obj):
     return out
 
 
-def export(room, sky, path):
-    meshes = [(0, triangles(room)), (1, triangles(sky))]
+def export(objects, path):
+    meshes = [(tex, triangles(obj)) for tex, obj in objects]
     with open(path, "wb") as f:
         f.write(b"PRLX")
-        f.write(struct.pack("<I", 1))
+        f.write(struct.pack("<I", 2))
         f.write(struct.pack("<3f", *to_d3d(CAM_POS)))
         f.write(struct.pack("<3f", *to_d3d(CAM_TARGET)))
         f.write(struct.pack("<f", CAM_FOV_DEG))
+        f.write(struct.pack("<2f", VOLUME_FOV_DEG, VOLUME_ASPECT))
         f.write(struct.pack("<I", len(meshes)))
         for tex, verts in meshes:
             f.write(struct.pack("<II", tex, len(verts)))
@@ -598,21 +893,69 @@ def export(room, sky, path):
 
 def main():
     os.makedirs(OUT, exist_ok=True)
+    tmp = os.path.join(OUT, "_tmp.exr")
     reset_scene()
     materials = make_materials()
     room = build_room(materials)
+    outside = build_outside()
+    sea = build_sea()
     sky_rgb = sky_radiance()
-    sky = build_sky(sky_rgb)
+    dome = build_dome(sky_rgb)
     build_lights()
+    view_cam = make_camera("ViewCam", CAM_FOV_DEG, 16 / 9)
+    vol_cam = make_camera("VolumeCam", VOLUME_FOV_DEG, VOLUME_ASPECT)
     unwrap(room)
+    unwrap(outside)
 
-    albedo = bake(room, "Albedo", ALBEDO_RES, 4, {"COLOR"})
-    light = bake(room, "Light", LIGHT_RES, LIGHT_SAMPLES, {"DIRECT", "INDIRECT"})
-    final = albedo * upscale(light, ALBEDO_RES // LIGHT_RES)
+    # Room: crisp materials x smooth lighting
+    albedo = run_bake(room, "Albedo", ALBEDO_RES, 4, "DIFFUSE", color=True)
+    light = run_bake(room, "Light", LIGHT_RES, LIGHT_SAMPLES, "DIFFUSE", direct=True, indirect=True)
+    light = clean_lightmap(light)
+    save_jpeg(tonemap(albedo * upscale(light, ALBEDO_RES // LIGHT_RES)), os.path.join(OUT, "room.jpg"))
 
-    save_jpeg(tonemap(final), os.path.join(OUT, "room.jpg"))
+    if ROOM_ONLY:
+        export([(0, room), (1, outside), (2, sea), (3, dome)], os.path.join(OUT, "room.bin"))
+        return
+
+    # Hills and islands: everything, haze included
+    out_rgb = run_bake(outside, "Outside", OUTSIDE_RES, OUTSIDE_SAMPLES, "COMBINED",
+                       direct=True, indirect=True, diffuse=True, emit=True)
+    save_jpeg(tonemap(out_rgb), os.path.join(OUT, "outside.jpg"))
+
+    # Sea: baked as seen from the camera, so the sun's reflection is in it
+    bpy.context.scene.camera = view_cam
+    sea_rgb = run_bake(sea, "SeaBake", SEA_RES, SEA_SAMPLES, "COMBINED", view_from="ACTIVE_CAMERA",
+                       direct=True, indirect=True, diffuse=True, glossy=True, emit=True)
+    save_jpeg(tonemap(sea_rgb), os.path.join(OUT, "sea.jpg"))
+
     save_jpeg(tonemap(sky_rgb), os.path.join(OUT, "sky.jpg"))
-    export(room, sky, os.path.join(OUT, "room.bin"))
+
+    # Light shafts: render with and without haze; the difference is the glow of the shafts.
+    # Light shafts: render only the sunlit haze. Every surface turns black for this render,
+    # but still casts shadows, so the window frame shows up as gaps between the shafts.
+    preview = os.environ.get("BAKE_PREVIEW")
+    if preview:
+        build_fog()
+        save_jpeg(tonemap(render_view(view_cam, (800, 450), 64, tmp)), preview)
+    else:
+        build_fog()
+    black = node_material("Black")
+    nodes = black.node_tree.nodes
+    nodes.clear()
+    diffuse = nodes.new("ShaderNodeBsdfDiffuse")
+    diffuse.inputs["Color"].default_value = (0, 0, 0, 1)
+    out = nodes.new("ShaderNodeOutputMaterial")
+    black.node_tree.links.new(diffuse.outputs["BSDF"], out.inputs["Surface"])
+    for obj in (room, outside, sea, dome):
+        for i in range(len(obj.data.materials)):
+            obj.data.materials[i] = black
+    shafts = render_view(vol_cam, VOLUME_RES, VOLUME_SAMPLES, tmp)
+    # The shafts are soft glows, so smoothing removes leftover sampling noise without
+    # losing their shape.
+    shafts = gaussian_blur(np.clip(shafts, 0, None), sigma=VOLUME_RES[0] / 640 * 2.0)
+    save_jpeg(tonemap(shafts), os.path.join(OUT, "volume.jpg"), quality=92)
+
+    export([(0, room), (1, outside), (2, sea), (3, dome)], os.path.join(OUT, "room.bin"))
 
 
 if __name__ == "__main__":
