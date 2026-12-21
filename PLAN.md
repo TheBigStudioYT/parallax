@@ -282,6 +282,31 @@ speed cap, laser angle, and invert turn / tilt / twist (the Joy-Con's relative o
 is split into yaw, pitch, roll (Y-X-Z), the chosen ones are negated and put back together,
 so movement follows too). Saved as [JoyCon] CenterTime, CenterMax, InvertTurn/Tilt/Twist.
 
+v0.8.6: "they don't work correctly and drift away". Built a realistic simulator (arm
+swings about the shoulder with their linear acceleration, 1.6 Hz strokes up to ~390 dps
+and ~4.6 g, twist, tremor, offset +-2.5 dps drifting up to 0.6 dps a minute, +-2% scale,
+noise, factory calibration a little off) and ran it end to end through JoyCons and
+VrControl in real time. v0.8.5 there: 53-63 degrees mean error, the VR hand turned the
+same way as the Joy-Con in only 18-24% of moves. Causes and fixes:
+- Gyro signs: v0.8.2's default (yaw and pitch reversed) and its per-axis self-check were
+  wrong; the self-check misvotes during swings. The Linux hid-nintendo driver documents
+  the axes (X to the triggers, Y left, Z out of the buttons; right Joy-Con Y and Z
+  negated; gyro the same as the accelerometer, right-handed), matching JoyShockLibrary and
+  the original v0.8.0 mapping. Fixed to that; no self-check.
+- Scale: 0.070 dps a count (LSM6DS3 datasheet, Linux driver). BetterJoy's 0.061 is off by
+  15%, which turns swings into 5-20 degrees of heading error.
+- Offset: the stored factory calibration (SPI 0x6020, or the user's at 0x8026 if marked
+  B2 A1) is read on connect: zero point and scale 936 / (sens - origin). The loose
+  "held still" guess is only used without it. No more orientation restarts (they
+  recentred to wherever the Joy-Con lay).
+- Mahony gains tuned on the simulator: kp 3, ki 0.02 (the integral barely matters: heading
+  error is unobservable).
+- Auto-centre now eases the ~5 s average heading (not the current one) back to forward,
+  1/6 a second, at most 3 degrees a second. With a perfect Joy-Con it costs ~1-2 degrees;
+  with realistic errors it halves the heading error.
+Result on unseen seeds, end to end: 4.0-4.5 degrees mean direction error (95% under 7-8,
+worst 8-13), heading within 7 degrees over the minute, same-direction 100% of moves.
+
 ### Phase 5: Usability (ongoing)
 
 - Launcher: add APK → check compatibility → one-click launch.

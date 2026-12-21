@@ -53,6 +53,10 @@ public:
 
     // Feeds one raw input report to the reader for `side` (exposed for tests).
     void handleReport(int side, const uint8_t* data, size_t size);
+    // The Joy-Con's stored calibration (24 bytes: accel origin, accel sensitivity, gyro
+    // origin, gyro sensitivity, 3 x int16 each). `user` = recalibrated in Switch settings.
+    void setCalibration(int side, const uint8_t* cal24, bool user);
+    bool hasCalibration(int side);
 
 private:
     struct Device;
@@ -76,12 +80,13 @@ private:
         bool biasLearnt = false;    // any estimate yet
         bool tableLearnt = false;   // an estimate from lying still
         bool started = false;
-        // Each gyro axis (controller frame) checks itself against the accelerometer and
-        // flips if it keeps disagreeing. Start: yaw and pitch reversed relative to the
-        // accelerometer axes (the first real test turned left when you turned right).
-        float gyroSign[3] = {-1, -1, 1};
-        float signVotes[3] = {};
-        float lastUp[3] = {};
+        float integral[3] = {};     // slow gyro offset correction while playing (rad/s)
+        // The gyro calibration stored in the Joy-Con (SPI flash): zero point (raw counts)
+        // and degrees a second per count. Until it's read: 0 and the nominal 0.070.
+        float gyroOrigin[3] = {};
+        float gyroScale[3] = {0.070f, 0.070f, 0.070f};
+        bool haveCalibration = false;  // from the Joy-Con
+        bool haveUserCalibration = false;
     } fusion_[2];
 
     std::mutex devicesMutex_;

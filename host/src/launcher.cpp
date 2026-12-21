@@ -38,7 +38,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.8.5";
+const wchar_t* kVersion = L"v0.8.6";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -1010,14 +1010,16 @@ void Launcher::loadSettings() {
             const float v = std::wcstof(b, &end);
             return end == b ? def : v;
         };
-        // v0.8.4 had only an on/off switch.
-        const bool autoOn = GetPrivateProfileIntW(L"JoyCon", L"AutoCenter", 1, file.c_str()) != 0;
-        joySet_.centerTime = std::clamp(readF(L"CenterTime", autoOn ? 25.0f : 0.0f), 0.0f, 600.0f);
-        joySet_.centerMax = std::clamp(readF(L"CenterMax", 10.0f), 0.0f, 180.0f);
+        // v0.8.6 changed how auto-centre works, so it has new keys (and new defaults).
+        joySet_.centerTime = std::clamp(readF(L"AutoCentreSeconds", 6.0f), 0.0f, 600.0f);
+        joySet_.centerMax = std::clamp(readF(L"AutoCentreMaxSpeed", 3.0f), 0.0f, 180.0f);
         joySet_.laserAngle = vr_.joyAim();
-        joySet_.invTurn = GetPrivateProfileIntW(L"JoyCon", L"InvertTurn", 0, file.c_str()) != 0;
-        joySet_.invTilt = GetPrivateProfileIntW(L"JoyCon", L"InvertTilt", 0, file.c_str()) != 0;
-        joySet_.invTwist = GetPrivateProfileIntW(L"JoyCon", L"InvertTwist", 0, file.c_str()) != 0;
+        // v0.8.6 fixed the turning directions themselves, so inverts ticked before then
+        // (to work around them) would now reverse a correct Joy-Con: start them off.
+        const bool fresh = GetPrivateProfileIntW(L"JoyCon", L"Motion", 0, file.c_str()) >= 2;
+        joySet_.invTurn = fresh && GetPrivateProfileIntW(L"JoyCon", L"InvertTurn", 0, file.c_str()) != 0;
+        joySet_.invTilt = fresh && GetPrivateProfileIntW(L"JoyCon", L"InvertTilt", 0, file.c_str()) != 0;
+        joySet_.invTwist = fresh && GetPrivateProfileIntW(L"JoyCon", L"InvertTwist", 0, file.c_str()) != 0;
         applyJoySettings();
     }
     vr_.setJoyCons(&joycons_);
@@ -1045,10 +1047,12 @@ void Launcher::saveSettings() {
         const std::wstring file = library::settingsFile();
         wchar_t b[32];
         swprintf(b, 32, L"%g", joySet_.centerTime);
-        WritePrivateProfileStringW(L"JoyCon", L"CenterTime", b, file.c_str());
+        WritePrivateProfileStringW(L"JoyCon", L"AutoCentreSeconds", b, file.c_str());
         swprintf(b, 32, L"%g", joySet_.centerMax);
-        WritePrivateProfileStringW(L"JoyCon", L"CenterMax", b, file.c_str());
-        WritePrivateProfileStringW(L"JoyCon", L"AutoCenter", nullptr, file.c_str());  // replaced by CenterTime
+        WritePrivateProfileStringW(L"JoyCon", L"AutoCentreMaxSpeed", b, file.c_str());
+        for (const wchar_t* old : {L"AutoCenter", L"CenterTime", L"CenterMax"})  // older versions' keys
+            WritePrivateProfileStringW(L"JoyCon", old, nullptr, file.c_str());
+        WritePrivateProfileStringW(L"JoyCon", L"Motion", L"2", file.c_str());
         WritePrivateProfileStringW(L"JoyCon", L"InvertTurn", joySet_.invTurn ? L"1" : L"0", file.c_str());
         WritePrivateProfileStringW(L"JoyCon", L"InvertTilt", joySet_.invTilt ? L"1" : L"0", file.c_str());
         WritePrivateProfileStringW(L"JoyCon", L"InvertTwist", joySet_.invTwist ? L"1" : L"0", file.c_str());

@@ -282,6 +282,7 @@ void VrControl::loop() {
     float jcYaw[2] = {0, 0};          // each Joy-Con's heading correction ("forward")
     bool jcCentered[2] = {false, false};
     uint32_t jcEpoch[2] = {0, 0};
+    float jcAvgHeading[2] = {0, 0};   // each Joy-Con's heading, averaged over ~5 s (auto-centre)
     uint32_t jcLastButtons[2] = {0, 0};
     Quat jcLastRaw[2] = {{1, 0, 0, 0}, {1, 0, 0, 0}};
     // Windows doesn't count Joy-Cons or the webcam as using the PC, so while you play with
@@ -491,20 +492,23 @@ void VrControl::loop() {
                     rotate(raw, fwd, f);
                     jcYaw[h] = -std::atan2(-f[0], -f[2]);  // turn its heading to straight ahead
                     jcCentered[h] = true;
+                    jcAvgHeading[h] = 0;
                 }
                 if (const float tc = joyCenterTime_; tc > 0) {
-                    // Auto-centre: the gyro's heading always creeps a little (nothing can
-                    // check it), and in play you point around straight ahead, so ease the
-                    // heading back toward forward (1/tc of the way a second, capped).
-                    // Quick reaches sideways barely move; holding sideways recentres slowly.
+                    // Auto-centre. Nothing can check a Joy-Con's heading (no compass), so it
+                    // always creeps a little. In play your hands point forward on average,
+                    // so: average the heading over the last ~5 s, and ease that average
+                    // (not where you point right now) back to straight ahead, 1/tc of it a
+                    // second, capped. Reaching sideways barely moves it; creep is removed.
                     const float fwd[3] = {0, 0, -1};
                     float f[3];
                     rotate(mul(yawQ(jcYaw[h]), raw), fwd, f);
                     const float flat = std::sqrt(f[0] * f[0] + f[2] * f[2]);
-                    if (flat > 0.5f) {
-                        const float cap = joyCenterMax_ * 3.14159265f / 180.0f * dt;
-                        jcYaw[h] -= std::clamp(std::atan2(-f[0], -f[2]) * flat * dt / tc, -cap, cap);
-                    }
+                    if (flat > 0.3f) jcAvgHeading[h] += (std::atan2(-f[0], -f[2]) - jcAvgHeading[h]) * flat * dt / 5.0f;
+                    const float cap = joyCenterMax_ * 3.14159265f / 180.0f * dt;
+                    const float c = std::clamp(jcAvgHeading[h] * dt / tc, -cap, cap);
+                    jcYaw[h] -= c;
+                    jcAvgHeading[h] -= c;
                 }
                 if (!std::isfinite(jcYaw[h])) jcYaw[h] = 0;
                 Quat rel = mul(yawQ(jcYaw[h]), raw);

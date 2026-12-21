@@ -118,7 +118,7 @@ private:
     std::atomic<bool> recenterRequested_{false};
     std::atomic<float> mocapGain_{1.0f};
     std::atomic<int> joyAim_{20};
-    std::atomic<float> joyCenterTime_{25.0f}, joyCenterMax_{10.0f};
+    std::atomic<float> joyCenterTime_{6.0f}, joyCenterMax_{3.0f};
     std::atomic<bool> joyInvTurn_{false}, joyInvTilt_{false}, joyInvTwist_{false};
     std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f}, aimTilt_{0.0f}, handDrop_{0.55f};
 };

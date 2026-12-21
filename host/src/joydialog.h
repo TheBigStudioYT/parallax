@@ -5,8 +5,8 @@
 #include <windows.h>
 
 struct JoySettings {
-    float centerTime = 25;    // seconds to ease back to straight ahead; 0 = off
-    float centerMax = 10;     // the fastest it eases back, degrees a second
+    float centerTime = 6;     // seconds to ease the average heading back to straight ahead; 0 = off
+    float centerMax = 3;      // the fastest it eases back, degrees a second
     int laserAngle = 20;      // degrees the laser is lifted from the Joy-Con's top end
     bool invTurn = false, invTilt = false, invTwist = false;
 };

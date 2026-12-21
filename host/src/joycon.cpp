@@ -70,7 +70,38 @@ struct JoyCons::Device {
 
 // --- motion -------------------------------------------------------------------------
 
+void JoyCons::setCalibration(int side, const uint8_t* c, bool user) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Fusion& f = fusion_[side & 1];
+    if (f.haveUserCalibration && !user) return;  // the user's own calibration wins
+    for (int i = 0; i < 3; ++i) {
+        const int origin = le16(c + 12 + 2 * i), sens = le16(c + 18 + 2 * i);
+        if (sens - origin < 5000 || sens - origin > 25000 || origin < -2000 || origin > 2000) return;  // blank / broken
+        f.gyroOrigin[i] = float(origin);
+        f.gyroScale[i] = 936.0f / float(sens - origin);  // dps per count (+-2000 dps range)
+    }
+    f.haveCalibration = true;
+    f.haveUserCalibration |= user;
+    if (!f.tableLearnt) {  // the stored zero point beats a guess made while held
+        for (float& b : f.bias) b = 0;
+        for (float& v : f.integral) v = 0;
+        f.biasLearnt = true;
+    }
+}
+
+bool JoyCons::hasCalibration(int side) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fusion_[side & 1].haveCalibration;
+}
+
 void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
+    // A reply to "read SPI flash" (0x10): address at 15..18, length 19, data from 20.
+    if (n >= 46 && d[0] == 0x21 && d[14] == 0x10 && (d[13] & 0x80)) {
+        const uint32_t addr = d[15] | (d[16] << 8) | (d[17] << 16) | (uint32_t(d[18]) << 24);
+        if (addr == 0x6020 && d[19] >= 24) setCalibration(side, d + 20, false);
+        if (addr == 0x8026 && d[19] >= 26 && d[20] == 0xB2 && d[21] == 0xA1) setCalibration(side, d + 22, true);
+        return;
+    }
     if (n < 49 || d[0] != 0x30) return;
     std::lock_guard<std::mutex> lock(mutex_);
     State& st = states_[side];
@@ -92,18 +123,17 @@ void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
     for (int k = 0; k < 3; ++k) {  // three samples, 5 ms apart
         const uint8_t* m = d + 13 + k * 12;
         const float accRaw[3] = {le16(m) * kAccelScale, le16(m + 2) * kAccelScale, le16(m + 4) * kAccelScale};
-        const float gyroRaw[3] = {le16(m + 6) * kGyroScale, le16(m + 8) * kGyroScale, le16(m + 10) * kGyroScale};
+        float gyroRaw[3];
+        for (int i = 0; i < 3; ++i) gyroRaw[i] = (le16(m + 6 + 2 * i) - f.gyroOrigin[i]) * f.gyroScale[i];
         const float dt = 0.005f;
 
-        // Gyro offset: learnt while the Joy-Con lies still.
+        // Gyro offset. "Still" means the reading barely changes (not that it's near zero:
+        // a Joy-Con's offset can be several degrees a second). A hand turning slowly looks
+        // just like an offset, so the offset is only measured while the Joy-Con lies on
+        // something (the gyro barely jitters and the accelerometer doesn't wobble). The
+        // looser "held still" test gives a first estimate if it hasn't been put down yet.
+        // While playing, the filter below keeps trimming what's left.
         const float accLen = std::sqrt(accRaw[0] * accRaw[0] + accRaw[1] * accRaw[1] + accRaw[2] * accRaw[2]);
-        // "Still" means the reading barely changes (not that it's near zero: a Joy-Con's
-        // offset can be several degrees a second). A hand turning slowly and steadily
-        // looks just like an offset to the gyro, and turning about "up" can't be seen by
-        // the accelerometer, so a wrong offset makes the heading creep. So the offset is
-        // learnt only while the Joy-Con lies on something: the gyro barely jitters and the
-        // accelerometer doesn't wobble (held in a hand, both do). The looser "held still"
-        // test is used once, for a first estimate, if it hasn't been put down yet.
         bool still = std::fabs(accLen - 1.0f) < 0.06f;
         bool table = std::fabs(accLen - 1.0f) < 0.04f;
         for (int i = 0; i < 3; ++i) {
@@ -119,31 +149,19 @@ void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
         for (int i = 0; i < 3; ++i) f.tableSum[i] = (f.tableCount ? f.tableSum[i] : 0) + (table ? gyroRaw[i] : 0);
         if (table) ++f.tableCount;
         if (f.tableTime > 1.0f) {
-            float mean[3], change = 0;
-            for (int i = 0; i < 3; ++i) {
-                mean[i] = f.tableSum[i] / f.tableCount;
-                change = std::max(change, std::fabs(mean[i] - f.bias[i]));
-            }
             const float rate = f.tableLearnt ? 0.01f : 1.0f;  // the first time, take it at once
-            for (int i = 0; i < 3; ++i) f.bias[i] += (mean[i] - f.bias[i]) * rate;
-            if (!f.tableLearnt && (!f.biasLearnt || change > 0.4f)) {
-                // Until now it drifted by the offset: start the orientation again.
-                f.started = false;
-                ++st.epoch;
-            }
+            for (int i = 0; i < 3; ++i) f.bias[i] += (f.tableSum[i] / f.tableCount - f.bias[i]) * rate;
+            for (float& v : f.integral) v = 0;  // measured directly now
             f.biasLearnt = f.tableLearnt = true;
-        } else if (!f.biasLearnt && f.stillTime > 0.6f) {
+        } else if (!f.biasLearnt && !f.haveCalibration && f.stillTime > 1.0f) {
             for (int i = 0; i < 3; ++i) f.bias[i] = f.avg[i];
             f.biasLearnt = true;
-            f.started = false;
-            ++st.epoch;
         }
 
-        float gyroS[3], acc[3], gyro[3];
+        float gyroS[3], acc[3], raw[3], gyro[3];
         for (int i = 0; i < 3; ++i) gyroS[i] = (gyroRaw[i] - f.bias[i]) * kDegToRad;
         toController(side, accRaw, acc);
-        toController(side, gyroS, gyro);
-        for (int i = 0; i < 3; ++i) gyro[i] *= f.gyroSign[i];
+        toController(side, gyroS, raw);
         if (accLen < 0.2f) continue;
         float up[3] = {acc[0] / accLen, acc[1] / accLen, acc[2] / accLen};  // at rest it reads "up"
 
@@ -157,46 +175,33 @@ void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
             f.q[0] = std::sqrt((1 + c) / 2);
             for (int i = 0; i < 3; ++i) f.q[i + 1] = al > 1e-6f ? axisV[i] / al * s : 0;
             qnorm(f.q);
-            std::memcpy(f.lastUp, up, sizeof(up));
             f.started = true;
             continue;
         }
 
-        // Check each gyro axis against the accelerometer: turning about it should move "up"
-        // the way the gyro predicts (d up / dt = -w x up). Only an axis that clearly
-        // dominates the turn votes; one that keeps disagreeing is flipped. (Turning about
-        // the axis that points up can't be checked: that one is checked once it's tilted.)
-        if (std::fabs(accLen - 1.0f) < 0.15f) {
-            const float meas[3] = {up[0] - f.lastUp[0], up[1] - f.lastUp[1], up[2] - f.lastUp[2]};
-            float part[3][3], len[3], total = 0;
-            for (int i = 0; i < 3; ++i) {
-                float w[3] = {0, 0, 0};
-                w[i] = gyro[i];
-                cross(w, up, part[i]);
-                len[i] = std::sqrt(part[i][0] * part[i][0] + part[i][1] * part[i][1] + part[i][2] * part[i][2]);
-                total += len[i];
-            }
-            for (int i = 0; i < 3; ++i) {
-                if (len[i] < 0.6f || len[i] < 0.65f * total) continue;
-                const float dot = -(part[i][0] * meas[0] + part[i][1] * meas[1] + part[i][2] * meas[2]);
-                f.signVotes[i] = std::clamp(f.signVotes[i] + (dot > 0 ? 1.0f : -1.0f), -200.0f, 200.0f);
-                if (f.signVotes[i] < -40) {
-                    f.gyroSign[i] = -f.gyroSign[i];
-                    f.signVotes[i] = 0;
-                }
-            }
-        }
-        std::memcpy(f.lastUp, up, sizeof(up));
+        // The gyro uses the accelerometer's axes (one sensor chip; the same as
+        // JoyShockLibrary, whose gravity fusion depends on it). No guessing at signs: an
+        // earlier self-check misjudged during fast swings. Invert in Settings if needed.
+        // Scale: 0.070 dps a count, the LSM6DS3 datasheet value (also the Linux driver's).
+        const float rate = std::sqrt(raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]);
+        for (int i = 0; i < 3; ++i) gyro[i] = raw[i];
 
-        // Mahony: nudge the gyro so the estimated up follows the measured up, but only
-        // when the Joy-Con isn't being swung (then the accelerometer reads the swing too).
+        // Mahony: nudge the gyro so the estimated up follows the measured up, only when
+        // the accelerometer is reading gravity (about 1 g, not turning fast: a swing adds
+        // its own acceleration). The integral slowly learns what's left of the offset;
+        // over a game every axis spends time level, so all three get trimmed.
         const float world[3] = {0, 1, 0};
         float est[3], err[3];
         toBody(f.q, world, est);
         cross(up, est, err);
-        const float trust = std::clamp(1.0f - 5.0f * std::fabs(accLen - 1.0f), 0.0f, 1.0f);
-        const float kp = 2.0f * trust;
-        const float w[3] = {gyro[0] + kp * err[0], gyro[1] + kp * err[1], gyro[2] + kp * err[2]};
+        // (Gains tuned on simulated 60 s sessions: kp 3, ki 0.02.)
+        const float trust = std::clamp(1.0f - 10.0f * std::fabs(accLen - 1.0f), 0.0f, 1.0f) *
+                            std::clamp(1.0f - rate / 4.0f, 0.0f, 1.0f);
+        const float kp = 3.0f * trust, ki = 0.02f * trust;
+        for (int i = 0; i < 3; ++i)
+            f.integral[i] = std::clamp(f.integral[i] + ki * err[i] * dt, -0.1f, 0.1f);  // at most ~6 dps
+        const float w[3] = {gyro[0] + kp * err[0] + f.integral[0], gyro[1] + kp * err[1] + f.integral[1],
+                            gyro[2] + kp * err[2] + f.integral[2]};
         const float dq[4] = {0, w[0] * dt * 0.5f, w[1] * dt * 0.5f, w[2] * dt * 0.5f};
         float t[4];
         qmul(f.q, dq, t);
@@ -247,6 +252,15 @@ void JoyCons::readLoop(Device* d) {
         subcommand(d->handle, d->outLen, d->counter, 0x30, {uint8_t(d->side == 0 ? 0x01 : 0x08)});  // a player light
     };
     setup();
+    // Ask for the stored calibration: factory (0x6020, 24 bytes) and the user's (0x8026:
+    // a 2-byte "is set" mark, then 24 bytes). Asked again until the answer comes.
+    auto askCalibration = [&] {
+        subcommand(d->handle, d->outLen, d->counter, 0x10, {0x20, 0x60, 0x00, 0x00, 24});
+        subcommand(d->handle, d->outLen, d->counter, 0x10, {0x26, 0x80, 0x00, 0x00, 26});
+    };
+    askCalibration();
+    int calTries = 1;
+    ULONGLONG lastAsk = GetTickCount64();
     std::vector<uint8_t> buf(std::max<USHORT>(d->inLen, 64));
     OVERLAPPED ov{};
     ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -263,6 +277,8 @@ void JoyCons::readLoop(Device* d) {
             if (buf[0] == 0x30) {
                 handleReport(d->side, buf.data(), got);
                 lastFull = lastReport = GetTickCount64();
+            } else if (buf[0] == 0x21) {
+                handleReport(d->side, buf.data(), got);  // subcommand replies (calibration)
             }
         } else {
             break;
@@ -270,6 +286,11 @@ void JoyCons::readLoop(Device* d) {
         // Silent for 4 s even after asking again (a Bluetooth hiccup can leave the
         // connection open but dead): close it, and the scanner opens it afresh.
         if (GetTickCount64() - lastReport > 4000) break;
+        if (calTries < 5 && !hasCalibration(d->side) && GetTickCount64() - lastAsk > 1500) {
+            askCalibration();
+            ++calTries;
+            lastAsk = GetTickCount64();
+        }
         // Not in full report mode (just connected, or another app changed it): ask again.
         if (GetTickCount64() - lastFull > 1500) {
             setup();

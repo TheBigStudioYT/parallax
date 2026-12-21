@@ -78,16 +78,17 @@ the small sync button on its rail until the lights run); Parallax finds them by 
   tap, or click **Laser angle** in card 5 (saved).
 - Put each Joy-Con down for a second after it connects: it learns its gyro offset, then
   recentres. Without that the hands slowly turn.
-- Lay them down for a second now and then (between rounds): that's when they relearn
-  their gyro offset. **Auto-centre** (card 5, on by default) slowly eases each Joy-Con's
-  heading back to straight ahead, so the small creep every gyro has doesn't build up.
+- Parallax reads each Joy-Con's factory gyro calibration, and relearns the gyro offset
+  whenever it lies still on something for a second (between rounds). **Auto-centre** (on
+  by default) averages where each Joy-Con pointed over the last few seconds and eases that
+  average back to straight ahead, so the small creep every gyro has never builds up, and
+  your actual reaches aren't pulled.
 - **Settings…** in card 5: type how many seconds auto-centre takes (0 = off) and its top
   speed, type the laser angle, and invert turn (left/right), tilt (up/down) or twist.
 - A Joy-Con that stays connected but stops sending motion (a Bluetooth hiccup) is closed
   and reopened after 4 s; card 5 says "not sending, reconnecting" meanwhile.
-- Each Joy-Con checks its own turning directions against gravity. If one ever turns the
-  wrong way, tilt and twist it up, down and sideways for a few seconds, then press
-  Capture / Home.
+- Turning directions follow the Joy-Con's documented sensor axes (as in the Linux driver).
+  If one still moves the opposite way, tick Invert in **Settings…**.
 - While you play with Joy-Cons (or webcam hands), Parallax keeps the screen saver, screen-off
   and sleep away: Windows doesn't count them as using the PC. Two minutes after they stop
   moving, Windows' own timers take over again.
