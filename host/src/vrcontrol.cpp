@@ -284,6 +284,9 @@ void VrControl::loop() {
     uint32_t jcEpoch[2] = {0, 0};
     float jcAvgHeading[2] = {0, 0};   // each Joy-Con's heading, averaged over ~5 s (auto-centre)
     uint32_t jcLastButtons[2] = {0, 0};
+    ULONGLONG homeDownAt = 0;      // right Joy-Con's Home: tap = game menu, hold = recentre
+    bool homeRecentred = false;
+    ULONGLONG gameMenuUntil = 0;   // a short press of the game's menu button (left hand)
     float stickLook[2] = {0, 0};
     bool gtPressed[2] = {false, false};  // Gorilla Tag: trigger held last loop
     ULONGLONG gtReleased[2] = {0, 0};    // when it was last pressed or let go  // the controllers' look sticks (last loop's)
@@ -486,10 +489,24 @@ void VrControl::loop() {
                     continue;
                 }
                 const Quat raw = {jc[h].rot[0], jc[h].rot[1], jc[h].rot[2], jc[h].rot[3]};
-                // Recentre: Home / Capture, the launcher's button, or when it connects.
-                const uint32_t centerBtn = h == 0 ? JoyCons::kCapture : JoyCons::kHome;
+                // Recentre: Capture (left Joy-Con), holding Home (right Joy-Con), the PS4's
+                // touchpad click / PS button, the launcher's button, or when it connects.
                 const uint32_t down = jc[h].buttons & ~jcLastButtons[h];
-                const bool pressed = down & centerBtn;
+                const uint32_t up = ~jc[h].buttons & jcLastButtons[h];
+                bool pressed = false;
+                if (h == 0 || jc[h].ps4) {
+                    pressed = down & (h == 0 ? JoyCons::kCapture : JoyCons::kHome);
+                } else {
+                    // Right Joy-Con Home: a tap opens the game's menu (like Tab); hold it
+                    // for 0.8 s to recentre instead.
+                    if (down & JoyCons::kHome) homeDownAt = now, homeRecentred = false;
+                    if ((jc[h].buttons & JoyCons::kHome) && !homeRecentred && now - homeDownAt >= 800)
+                        pressed = homeRecentred = true;
+                    if ((up & JoyCons::kHome) && !homeRecentred) gameMenuUntil = now + 120;
+                }
+                // PS4 Options, on either controller: the game's menu (the left menu button,
+                // what Tab presses; the right one is SteamVR's own button).
+                if (jc[h].ps4 && (down & (JoyCons::kMinus | JoyCons::kPlus))) gameMenuUntil = now + 120;
                 jcLastButtons[h] = jc[h].buttons;
                 // The side-rail buttons nudge the laser angle until it runs out of the top end.
                 if (down & (h == 0 ? JoyCons::kLSR : JoyCons::kRSR)) setJoyAim(joyAim_ + 5);
@@ -762,11 +779,17 @@ void VrControl::loop() {
             }
             if (b & (left ? JoyCons::kLeft : JoyCons::kA)) H.buttons |= vrlink::kPrimary;
             if (b & (left ? JoyCons::kUp : JoyCons::kB)) H.buttons |= vrlink::kSecondary;
-            if (b & (left ? JoyCons::kMinus : JoyCons::kPlus)) H.buttons |= vrlink::kMenu;
+            // Menu: - (left Joy-Con) is the game's menu; + is SteamVR's button. PS4 Options
+            // and the right Joy-Con's Home press the game's menu (below).
+            if (!jc[h].ps4 && (b & (left ? JoyCons::kMinus : JoyCons::kPlus))) H.buttons |= vrlink::kMenu;
             if (b & (left ? JoyCons::kLStick : JoyCons::kRStick)) H.buttons |= vrlink::kStickClick;
             H.stick[0] = jc[h].stick[0];
             H.stick[1] = jc[h].stick[1];
         }
+        if (now < gameMenuUntil) s.hands[0].buttons |= vrlink::kMenu;
+        // Held, a PS4 Options keeps it pressed (some games open their menu on a long press).
+        for (int h = 0; h < 2; ++h)
+            if (jcHand[h] && jc[h].ps4 && (jc[h].buttons & (JoyCons::kMinus | JoyCons::kPlus))) s.hands[0].buttons |= vrlink::kMenu;
         s.launcherTick = now;
         write(s);
     }

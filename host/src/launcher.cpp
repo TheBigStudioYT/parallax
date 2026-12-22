@@ -40,9 +40,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.8.14";
+const wchar_t* kVersion = L"v0.8.15";
 // Lets Update read the version of a downloaded copy.
-__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.8.14";
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.8.15";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -2151,15 +2151,15 @@ void Launcher::drawVr(float x0, float w, float h) {
                    L"Bluetooth > Add device. Close DS4Windows, and turn off Steam's PlayStation controller support "
                    L"(Steam > Settings > Controller) if they don't show up. Hold each flat like a remote, light bar "
                    L"toward you: the laser comes out of the front (L2/R2) edge. R2/L2 trigger, R1/L1 grip, Cross and "
-                   L"Triangle buttons, Options menu, right stick turns and looks, touchpad click recentres, Share "
+                   L"Triangle buttons, Options = game menu (either side), right stick turns and looks, touchpad click recentres, Share "
                    L"swaps hands, Circle/Square tilt the laser, D-pad down/up lowers/raises the arms. Gorilla Tag mode: R2/L2 grab, and a hand only touches the "
                    L"ground while you hold its trigger."
                  : L"Pair each one in Windows Settings > Bluetooth > Add device (hold the small button on its side "
                    L"rail until the lights run). Hold them like remotes: top end (ZL/ZR) forward, buttons up. The "
                    L"laser comes out of the top end: if it's off in game, tap SR (up) or SL (down) on the side rail "
                    L"until it lines up. Lay them down for a second now and then: they relearn their gyro. Settings: "
-                   L"invert, auto-centre. ZL/ZR trigger, L/R grip, right stick turns and looks, Capture/Home "
-                   L"recentre. Left D-pad down/right: arms lower/higher. Gorilla Tag mode: ZR/ZL grab, a hand only touches the ground while its trigger is held.",
+                   L"invert, auto-centre. ZL/ZR trigger, L/R grip, right stick turns and looks, Home = game menu "
+                   L"(hold to recentre), Capture recentres. Left D-pad down/right: arms lower/higher. Gorilla Tag mode: ZR/ZL grab, a hand only touches the ground while its trigger is held.",
              rect(c5.left + 26, c5.top + 100, c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
         button(rect(c5.right - 196, c5.top + 56, c5.right - 24, c5.top + 92), L"Recenter", IdJoyRecenter, false);
         wchar_t jaim[64];

@@ -80,6 +80,8 @@ zip).
   when you push, and launches are gentler.
 - **Mic overlay** (v0.8.14): a mic button and a level meter in the top-right corner while
   the controls are on. Click it or press Ctrl+M to mute / unmute your mic for voice chat.
+- **Game menu** (v0.8.15): PS4 Options (either controller) or a tap of the right Joy-Con's
+  Home opens the game's menu, like Tab. Hold Home to recentre a Joy-Con.
 - **Update** looks in your Downloads folder for the newest Parallax download
   (`parallax-host.zip`), and installs it and restarts if it's newer.
 

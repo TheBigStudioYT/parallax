@@ -450,3 +450,11 @@ game. Speaker + 8-bar meter from the endpoint's peak meter (IAudioMeterInformati
 declared by hand: not in MinGW's headers), -40..0 dB, so it shows what the others hear;
 it only moves while something (the game) is using the mic. Grey with a slash when no
 mic is found. Checked in Wine (no audio device there: the "no mic" look only).
+
+v0.8.15: game menu on the controllers. Checked "Tab doesn't work": Tab / Esc still set the
+left hand's menu bit in the shared memory (rd.cpp reader against the real exe), so the
+keyboard side is fine. But the controllers' menu buttons went to their own hand, and the
+right hand's is SteamVR's system button. Now PS4 Options (either pad) and a tap of the
+right Joy-Con's Home press the left hand's menu (what Tab presses; the game's menu); hold
+Home 0.8 s to recentre (was a press). Left Joy-Con - and right + unchanged. menu.cpp
+checks each.
