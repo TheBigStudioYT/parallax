@@ -369,3 +369,18 @@ parallax/
 2. Set up the dev environment: Android Studio + NDK, the Android Emulator, OpenXR SDK, SteamVR.
 3. Build Khronos `hello_xr` for Android arm64 and start spike **R1**.
 4. Write the extension-logger runtime for spike **R4**.
+
+v0.8.7: PS4 controllers (DualShock 4) as a stand-in while the Joy-Cons are flat. Card 5 is
+now "Motion controllers" with a drop-down (Joy-Cons / PS4 controllers), saved as
+[JoyCon] Controller (0 / 1). Report layout, calibration (feature 0x02 USB, 0x05 Bluetooth,
+which also switches Bluetooth to full 0x11 reports with motion) and lightbar output from
+the Linux hid-playstation driver and SDL's hidapi PS4 driver. Motion axes are the
+controller's own (x right, y up out of the touchpad, z toward you, gyro right-handed, per
+SDL), so no remapping. Same fusion as the Joy-Cons (now one shared fuse()); the time step
+comes from the pad's 5.33 us sensor clock. Each pad is a whole hand (first = left, teal
+light; second = right, coral); Share swaps them. Buttons become that hand's Joy-Con bits:
+L2/R2 trigger, L1/R1 grip, Cross primary, Triangle secondary, Options menu, L3/R3 stick
+click, PS / touchpad click recentre, Circle / Square laser angle. Simulated 60 s sessions
+(gen_ds4.py: 250 Hz, 2% lost reports, offsets, scale error) end to end through VrControl:
+about 5.5 degrees mean direction error, worst ~13, turn and tilt the right way in 100% of
+moves. Not yet tried on real PS4 controllers.

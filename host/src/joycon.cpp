@@ -13,6 +13,8 @@ extern "C" {
 namespace {
 
 constexpr USHORT kNintendo = 0x057E, kJoyConL = 0x2006, kJoyConR = 0x2007;
+// Sony: DualShock 4 (first and second model) and its USB wireless adapter.
+constexpr USHORT kSony = 0x054C, kDs4A = 0x05C4, kDs4B = 0x09CC, kDs4Dongle = 0x0BA0;
 constexpr float kDegToRad = 3.14159265f / 180.0f;
 constexpr float kAccelScale = 0.000244f;  // raw -> g (+-8 g)
 constexpr float kGyroScale = 0.070f;      // raw -> degrees/s (+-2000 dps)
@@ -61,14 +63,102 @@ void toController(int side, const float s[3], float c[3]) {
 struct JoyCons::Device {
     std::wstring path;
     HANDLE handle = INVALID_HANDLE_VALUE;
-    int side = 0;
-    USHORT inLen = 0, outLen = 0;
+    std::atomic<int> side{0};
+    bool ps4 = false, bluetooth = false, dongle = false;
+    std::atomic<bool> lightDirty{true};  // lightbar colour to (re)send
+    USHORT inLen = 0, outLen = 0, featureLen = 0;
     uint8_t counter = 0;
     std::thread thread;
     std::atomic<bool> alive{true};
 };
 
 // --- motion -------------------------------------------------------------------------
+
+// One motion sample, already in controller axes (x right, y up, z back): accelerometer in
+// g, gyro in degrees a second (offset not yet removed). Shared by Joy-Cons and PS4 pads.
+void JoyCons::fuse(Fusion& f, const float accRaw[3], const float gyroRaw[3], float dt) {
+    {
+
+        // Gyro offset. "Still" means the reading barely changes (not that it's near zero:
+        // a Joy-Con's offset can be several degrees a second). A hand turning slowly looks
+        // just like an offset, so the offset is only measured while the Joy-Con lies on
+        // something (the gyro barely jitters and the accelerometer doesn't wobble). The
+        // looser "held still" test gives a first estimate if it hasn't been put down yet.
+        // While playing, the filter below keeps trimming what's left.
+        const float accLen = std::sqrt(accRaw[0] * accRaw[0] + accRaw[1] * accRaw[1] + accRaw[2] * accRaw[2]);
+        bool still = std::fabs(accLen - 1.0f) < 0.06f;
+        bool table = std::fabs(accLen - 1.0f) < 0.04f;
+        for (int i = 0; i < 3; ++i) {
+            const float dev = std::fabs(gyroRaw[i] - f.avg[i]);
+            still &= dev < 2.0f;
+            table &= dev < 1.2f && std::fabs(accRaw[i] - f.accAvg[i]) < 0.015f;
+            f.avg[i] += (gyroRaw[i] - f.avg[i]) * 0.05f;
+            f.accAvg[i] += (accRaw[i] - f.accAvg[i]) * 0.05f;
+        }
+        f.stillTime = still ? f.stillTime + dt : 0;
+        f.tableTime = table ? f.tableTime + dt : 0;
+        if (!table) f.tableCount = 0;
+        for (int i = 0; i < 3; ++i) f.tableSum[i] = (f.tableCount ? f.tableSum[i] : 0) + (table ? gyroRaw[i] : 0);
+        if (table) ++f.tableCount;
+        if (f.tableTime > 1.0f) {
+            const float rate = f.tableLearnt ? 0.01f : 1.0f;  // the first time, take it at once
+            for (int i = 0; i < 3; ++i) f.bias[i] += (f.tableSum[i] / f.tableCount - f.bias[i]) * rate;
+            for (float& v : f.integral) v = 0;  // measured directly now
+            f.biasLearnt = f.tableLearnt = true;
+        } else if (!f.biasLearnt && !f.haveCalibration && f.stillTime > 1.0f) {
+            for (int i = 0; i < 3; ++i) f.bias[i] = f.avg[i];
+            f.biasLearnt = true;
+        }
+
+        float acc[3], raw[3], gyro[3];
+        for (int i = 0; i < 3; ++i) raw[i] = (gyroRaw[i] - f.bias[i]) * kDegToRad, acc[i] = accRaw[i];
+        if (accLen < 0.2f) return;
+        float up[3] = {acc[0] / accLen, acc[1] / accLen, acc[2] / accLen};  // at rest it reads "up"
+
+        if (!f.started) {
+            // Start level: turn the measured up onto the world's up (heading arbitrary).
+            const float y[3] = {0, 1, 0};
+            float axisV[3];
+            cross(up, y, axisV);
+            const float c = std::clamp(up[1], -1.0f, 1.0f);
+            const float s = std::sqrt(std::max(0.0f, (1 - c) / 2)), al = std::sqrt(axisV[0] * axisV[0] + axisV[1] * axisV[1] + axisV[2] * axisV[2]);
+            f.q[0] = std::sqrt((1 + c) / 2);
+            for (int i = 0; i < 3; ++i) f.q[i + 1] = al > 1e-6f ? axisV[i] / al * s : 0;
+            qnorm(f.q);
+            f.started = true;
+            return;
+        }
+
+        // The gyro uses the accelerometer's axes (one sensor chip; the same as
+        // JoyShockLibrary, whose gravity fusion depends on it). No guessing at signs: an
+        // earlier self-check misjudged during fast swings. Invert in Settings if needed.
+        // Scale: 0.070 dps a count, the LSM6DS3 datasheet value (also the Linux driver's).
+        const float rate = std::sqrt(raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]);
+        for (int i = 0; i < 3; ++i) gyro[i] = raw[i];
+
+        // Mahony: nudge the gyro so the estimated up follows the measured up, only when
+        // the accelerometer is reading gravity (about 1 g, not turning fast: a swing adds
+        // its own acceleration). The integral slowly learns what's left of the offset;
+        // over a game every axis spends time level, so all three get trimmed.
+        const float world[3] = {0, 1, 0};
+        float est[3], err[3];
+        toBody(f.q, world, est);
+        cross(up, est, err);
+        // (Gains tuned on simulated 60 s sessions: kp 3, ki 0.02.)
+        const float trust = std::clamp(1.0f - 10.0f * std::fabs(accLen - 1.0f), 0.0f, 1.0f) *
+                            std::clamp(1.0f - rate / 4.0f, 0.0f, 1.0f);
+        const float kp = 3.0f * trust, ki = 0.02f * trust;
+        for (int i = 0; i < 3; ++i)
+            f.integral[i] = std::clamp(f.integral[i] + ki * err[i] * dt, -0.1f, 0.1f);  // at most ~6 dps
+        const float w[3] = {gyro[0] + kp * err[0] + f.integral[0], gyro[1] + kp * err[1] + f.integral[1],
+                            gyro[2] + kp * err[2] + f.integral[2]};
+        const float dq[4] = {0, w[0] * dt * 0.5f, w[1] * dt * 0.5f, w[2] * dt * 0.5f};
+        float t[4];
+        qmul(f.q, dq, t);
+        for (int i = 0; i < 4; ++i) f.q[i] += t[i];
+        qnorm(f.q);
+    }
+}
 
 void JoyCons::setCalibration(int side, const uint8_t* c, bool user) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -125,88 +215,10 @@ void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
         const float accRaw[3] = {le16(m) * kAccelScale, le16(m + 2) * kAccelScale, le16(m + 4) * kAccelScale};
         float gyroRaw[3];
         for (int i = 0; i < 3; ++i) gyroRaw[i] = (le16(m + 6 + 2 * i) - f.gyroOrigin[i]) * f.gyroScale[i];
-        const float dt = 0.005f;
-
-        // Gyro offset. "Still" means the reading barely changes (not that it's near zero:
-        // a Joy-Con's offset can be several degrees a second). A hand turning slowly looks
-        // just like an offset, so the offset is only measured while the Joy-Con lies on
-        // something (the gyro barely jitters and the accelerometer doesn't wobble). The
-        // looser "held still" test gives a first estimate if it hasn't been put down yet.
-        // While playing, the filter below keeps trimming what's left.
-        const float accLen = std::sqrt(accRaw[0] * accRaw[0] + accRaw[1] * accRaw[1] + accRaw[2] * accRaw[2]);
-        bool still = std::fabs(accLen - 1.0f) < 0.06f;
-        bool table = std::fabs(accLen - 1.0f) < 0.04f;
-        for (int i = 0; i < 3; ++i) {
-            const float dev = std::fabs(gyroRaw[i] - f.avg[i]);
-            still &= dev < 2.0f;
-            table &= dev < 1.2f && std::fabs(accRaw[i] - f.accAvg[i]) < 0.015f;
-            f.avg[i] += (gyroRaw[i] - f.avg[i]) * 0.05f;
-            f.accAvg[i] += (accRaw[i] - f.accAvg[i]) * 0.05f;
-        }
-        f.stillTime = still ? f.stillTime + dt : 0;
-        f.tableTime = table ? f.tableTime + dt : 0;
-        if (!table) f.tableCount = 0;
-        for (int i = 0; i < 3; ++i) f.tableSum[i] = (f.tableCount ? f.tableSum[i] : 0) + (table ? gyroRaw[i] : 0);
-        if (table) ++f.tableCount;
-        if (f.tableTime > 1.0f) {
-            const float rate = f.tableLearnt ? 0.01f : 1.0f;  // the first time, take it at once
-            for (int i = 0; i < 3; ++i) f.bias[i] += (f.tableSum[i] / f.tableCount - f.bias[i]) * rate;
-            for (float& v : f.integral) v = 0;  // measured directly now
-            f.biasLearnt = f.tableLearnt = true;
-        } else if (!f.biasLearnt && !f.haveCalibration && f.stillTime > 1.0f) {
-            for (int i = 0; i < 3; ++i) f.bias[i] = f.avg[i];
-            f.biasLearnt = true;
-        }
-
-        float gyroS[3], acc[3], raw[3], gyro[3];
-        for (int i = 0; i < 3; ++i) gyroS[i] = (gyroRaw[i] - f.bias[i]) * kDegToRad;
+        float acc[3], gyro[3];
         toController(side, accRaw, acc);
-        toController(side, gyroS, raw);
-        if (accLen < 0.2f) continue;
-        float up[3] = {acc[0] / accLen, acc[1] / accLen, acc[2] / accLen};  // at rest it reads "up"
-
-        if (!f.started) {
-            // Start level: turn the measured up onto the world's up (heading arbitrary).
-            const float y[3] = {0, 1, 0};
-            float axisV[3];
-            cross(up, y, axisV);
-            const float c = std::clamp(up[1], -1.0f, 1.0f);
-            const float s = std::sqrt(std::max(0.0f, (1 - c) / 2)), al = std::sqrt(axisV[0] * axisV[0] + axisV[1] * axisV[1] + axisV[2] * axisV[2]);
-            f.q[0] = std::sqrt((1 + c) / 2);
-            for (int i = 0; i < 3; ++i) f.q[i + 1] = al > 1e-6f ? axisV[i] / al * s : 0;
-            qnorm(f.q);
-            f.started = true;
-            continue;
-        }
-
-        // The gyro uses the accelerometer's axes (one sensor chip; the same as
-        // JoyShockLibrary, whose gravity fusion depends on it). No guessing at signs: an
-        // earlier self-check misjudged during fast swings. Invert in Settings if needed.
-        // Scale: 0.070 dps a count, the LSM6DS3 datasheet value (also the Linux driver's).
-        const float rate = std::sqrt(raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]);
-        for (int i = 0; i < 3; ++i) gyro[i] = raw[i];
-
-        // Mahony: nudge the gyro so the estimated up follows the measured up, only when
-        // the accelerometer is reading gravity (about 1 g, not turning fast: a swing adds
-        // its own acceleration). The integral slowly learns what's left of the offset;
-        // over a game every axis spends time level, so all three get trimmed.
-        const float world[3] = {0, 1, 0};
-        float est[3], err[3];
-        toBody(f.q, world, est);
-        cross(up, est, err);
-        // (Gains tuned on simulated 60 s sessions: kp 3, ki 0.02.)
-        const float trust = std::clamp(1.0f - 10.0f * std::fabs(accLen - 1.0f), 0.0f, 1.0f) *
-                            std::clamp(1.0f - rate / 4.0f, 0.0f, 1.0f);
-        const float kp = 3.0f * trust, ki = 0.02f * trust;
-        for (int i = 0; i < 3; ++i)
-            f.integral[i] = std::clamp(f.integral[i] + ki * err[i] * dt, -0.1f, 0.1f);  // at most ~6 dps
-        const float w[3] = {gyro[0] + kp * err[0] + f.integral[0], gyro[1] + kp * err[1] + f.integral[1],
-                            gyro[2] + kp * err[2] + f.integral[2]};
-        const float dq[4] = {0, w[0] * dt * 0.5f, w[1] * dt * 0.5f, w[2] * dt * 0.5f};
-        float t[4];
-        qmul(f.q, dq, t);
-        for (int i = 0; i < 4; ++i) f.q[i] += t[i];
-        qnorm(f.q);
+        toController(side, gyroRaw, gyro);
+        fuse(f, acc, gyro, 0.005f);
     }
     std::memcpy(st.rot, f.q, sizeof(st.rot));
 }
@@ -303,6 +315,241 @@ void JoyCons::readLoop(Device* d) {
     states_[d->side].connected = false;
 }
 
+// --- PS4 controllers ------------------------------------------------------------------
+//
+// Layout from the Linux driver (hid-playstation) and SDL: after the report ID (and two more
+// bytes over Bluetooth) come sticks, 3 button bytes, L2, R2, a sensor clock (5.33 us a
+// tick), temperature, gyro x y z, accelerometer x y z, ..., battery. Its motion axes are
+// already ours: x right, y up out of the touchpad, z toward you; gyro right-handed.
+
+namespace {
+
+uint32_t ps4Buttons(int side, const uint8_t* c) {
+    const uint8_t b0 = c[4], b1 = c[5], b2 = c[6];
+    const bool left = side == 0;
+    uint32_t b = 0;
+    auto set = [&](bool on, uint32_t l, uint32_t r) { if (on) b |= left ? l : r; };
+    set(b1 & 0x0C || c[7] > 60 || c[8] > 60, JoyCons::kZL, JoyCons::kZR);  // L2 / R2: trigger
+    set(b1 & 0x03, JoyCons::kL, JoyCons::kR);                               // L1 / R1: grip
+    set(b0 & 0x20, JoyCons::kLeft, JoyCons::kA);                            // Cross: primary (A / X)
+    set(b0 & 0x80, JoyCons::kUp, JoyCons::kB);                              // Triangle: secondary (B / Y)
+    set(b1 & 0x20, JoyCons::kMinus, JoyCons::kPlus);                        // Options: menu
+    set(b1 & 0xC0, JoyCons::kLStick, JoyCons::kRStick);                     // L3 / R3: stick click
+    set(b2 & 0x03, JoyCons::kCapture, JoyCons::kHome);                      // PS / touchpad click: recentre
+    set(b0 & 0x40, JoyCons::kLSR, JoyCons::kRSR);                           // Circle: laser angle up
+    set(b0 & 0x10, JoyCons::kLSL, JoyCons::kRSL);                           // Square: laser angle down
+    return b;
+}
+
+constexpr uint32_t kPs4Share = 1u << 31;  // internal: Share swaps the hands
+
+uint32_t crc32(uint32_t crc, const uint8_t* p, size_t n) {
+    crc = ~crc;
+    while (n--) {
+        crc ^= *p++;
+        for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1)));
+    }
+    return ~crc;
+}
+
+}  // namespace
+
+void JoyCons::setPs4Calibration(int side, const uint8_t* d, size_t n, bool bt) {
+    if (n < 35) return;
+    auto at = [&](int i) { return float(le16(d + i)); };
+    float bias[3] = {at(1), at(3), at(5)}, plus[3], minus[3];
+    for (int i = 0; i < 3; ++i) {
+        // Bluetooth: pitch+ yaw+ roll+ pitch- yaw- roll-. USB: pitch+ pitch- yaw+ ...
+        plus[i] = bt ? at(7 + 2 * i) : at(7 + 4 * i);
+        minus[i] = bt ? at(13 + 2 * i) : at(9 + 4 * i);
+    }
+    const float speed2x = at(19) + at(21);
+    std::lock_guard<std::mutex> lock(mutex_);
+    Fusion& f = fusion_[side];
+    bool ok = speed2x > 100;
+    float gs[3], ao[3], as[3];
+    for (int i = 0; i < 3; ++i) {
+        const float den = std::fabs(plus[i] - bias[i]) + std::fabs(minus[i] - bias[i]);
+        gs[i] = den > 0 ? speed2x / den : 0;
+        ok &= gs[i] > 0.03f && gs[i] < 0.12f && std::fabs(bias[i]) < 1000;
+        const float range = at(23 + 4 * i) - at(25 + 4 * i);  // +1 g reading - (-1 g) reading
+        ao[i] = at(23 + 4 * i) - range / 2;
+        as[i] = range != 0 ? 2 / range : 0;
+        ok &= range > 10000 && range < 24000 && std::fabs(ao[i]) < 3000;
+    }
+    if (!ok) {  // a copy controller with no or bad calibration: keep the nominal values
+        f.haveCalibration = true;
+        return;
+    }
+    for (int i = 0; i < 3; ++i) {
+        f.gyroOrigin[i] = bias[i];
+        f.gyroScale[i] = gs[i];
+        f.accOrigin[i] = ao[i];
+        f.accScale[i] = as[i];
+    }
+    f.haveCalibration = true;
+    if (!f.tableLearnt) {
+        for (float& v : f.bias) v = 0;
+        for (float& v : f.integral) v = 0;
+        f.biasLearnt = false;
+    }
+}
+
+void JoyCons::handlePs4Report(int side, const uint8_t* d, size_t n, bool bt) {
+    const uint8_t* c = nullptr;  // the common part
+    if (bt && d[0] == 0x11 && n >= 3 + 32) c = d + 3;
+    else if (!bt && d[0] == 0x01 && n >= 1 + 32) c = d + 1;
+    if (!c) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    State& st = states_[side];
+    Fusion& f = fusion_[side];
+    st.connected = true;
+    st.ps4 = true;
+    st.time = GetTickCount64();
+    const int level = c[29] & 0x0F;  // 0..10 (11 = full, on the cable)
+    st.battery = std::clamp((level * 4 + 5) / 10, 0, 4);
+    uint32_t b = ps4Buttons(side, c);
+    if (c[5] & 0x10) b |= kPs4Share;
+    f.lastPs4Buttons = b;
+    st.buttons = b & ~kPs4Share;
+    // Either stick (whichever is pushed further), up = +y.
+    auto axis = [](int v) {
+        float f = (v - 128) / 110.0f;
+        if (std::fabs(f) < 0.12f) return 0.0f;
+        return std::clamp(f, -1.0f, 1.0f);
+    };
+    const float lx = axis(c[0]), ly = -axis(c[1]), rx = axis(c[2]), ry = -axis(c[3]);
+    const bool useRight = rx * rx + ry * ry > lx * lx + ly * ly;
+    st.stick[0] = useRight ? rx : lx;
+    st.stick[1] = useRight ? ry : ly;
+
+    // Motion: one sample a report (every 4 ms or so); time from the controller's clock.
+    const int stamp = c[9] | (c[10] << 8);
+    float dt = 0.004f;
+    if (f.lastStamp >= 0) {
+        const int ticks = (stamp - f.lastStamp) & 0xFFFF;
+        const float t = ticks * (16.0f / 3.0f) * 1e-6f;
+        if (t > 0.0005f && t < 0.05f) dt = t;
+        else if (ticks == 0) { f.lastStamp = stamp; return; }  // the same sample again
+    }
+    f.lastStamp = stamp;
+    float acc[3], gyro[3];
+    for (int i = 0; i < 3; ++i) {
+        gyro[i] = (le16(c + 12 + 2 * i) - f.gyroOrigin[i]) * f.gyroScale[i];
+        acc[i] = (le16(c + 18 + 2 * i) - f.accOrigin[i]) * f.accScale[i];
+    }
+    fuse(f, acc, gyro, dt);
+    std::memcpy(st.rot, f.q, sizeof(st.rot));
+}
+
+// Share on either PS4 controller: swap which hand each one is (or move a lone one across).
+void JoyCons::swapPs4Hands() {
+    std::lock_guard<std::mutex> lock(devicesMutex_);
+    Device* ps[2] = {};
+    bool joyCon = false;
+    for (Device* d : devices_) {
+        if (!d->alive) continue;
+        if (!d->ps4) joyCon = true;
+        else ps[d->side & 1] = d;
+    }
+    if (joyCon) return;  // a Joy-Con holds the other hand
+    std::lock_guard<std::mutex> lock2(mutex_);
+    std::swap(states_[0], states_[1]);
+    std::swap(fusion_[0], fusion_[1]);
+    for (int h = 0; h < 2; ++h) {
+        if (!ps[h]) continue;
+        ps[h]->side = 1 - h;
+        ps[h]->lightDirty = true;
+        // Buttons are stored as that hand's Joy-Con bits: redo them for the new side.
+        states_[1 - h].buttons = 0;
+        fusion_[1 - h].lastPs4Buttons = 0;
+    }
+    for (int h = 0; h < 2; ++h) {
+        states_[h].epoch++;  // recentre the moved hands
+        if (!ps[1 - h]) states_[h].connected = false;
+    }
+}
+
+void JoyCons::ps4Loop(Device* d) {
+    auto readCalibration = [&] {
+        // Reading this also switches a Bluetooth PS4 controller to its full reports
+        // (with motion); until then it sends short ones without.
+        std::vector<uint8_t> f(std::max<USHORT>(d->featureLen, 64), 0);
+        f[0] = d->bluetooth ? 0x05 : 0x02;
+        if (HidD_GetFeature(d->handle, f.data(), ULONG(d->featureLen ? d->featureLen : f.size())))
+            setPs4Calibration(d->side, f.data(), f.size(), d->bluetooth || d->dongle);  // (SDL: the adapter uses the Bluetooth order)
+    };
+    auto sendLight = [&] {
+        // Left hand teal, right coral (the colours on the launcher's camera view).
+        const bool left = d->side == 0;
+        const uint8_t r = left ? 0 : 255, g = left ? 180 : 70, bl = left ? 160 : 40;
+        std::vector<uint8_t> o;
+        if (d->bluetooth) {
+            o.assign(78, 0);
+            o[0] = 0x11;
+            o[1] = 0xC0;  // HID data + CRC follow
+            o[3] = 0x03;  // motors + light valid
+            o[8] = r, o[9] = g, o[10] = bl;
+            const uint8_t seed = 0xA2;
+            uint32_t crc = crc32(0, &seed, 1);
+            crc = crc32(crc, o.data(), 74);
+            for (int i = 0; i < 4; ++i) o[74 + i] = uint8_t(crc >> (8 * i));
+        } else {
+            o.assign(32, 0);
+            o[0] = 0x05;
+            o[1] = 0x03;
+            o[6] = r, o[7] = g, o[8] = bl;
+        }
+        if (d->outLen > o.size()) o.resize(d->outLen, 0);
+        writeReport(d->handle, o);
+    };
+    readCalibration();
+    std::vector<uint8_t> buf(std::max<USHORT>(d->inLen, 80));
+    OVERLAPPED ov{};
+    ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ULONGLONG lastFull = GetTickCount64(), lastReport = GetTickCount64();
+    uint32_t prevButtons = 0;
+    while (running_ && d->alive) {
+        if (d->lightDirty.exchange(false)) sendLight();
+        ResetEvent(ov.hEvent);
+        DWORD got = 0;
+        BOOL ok = ReadFile(d->handle, buf.data(), DWORD(buf.size()), nullptr, &ov);
+        if (!ok && GetLastError() != ERROR_IO_PENDING) break;
+        if (WaitForSingleObject(ov.hEvent, 200) != WAIT_OBJECT_0) {
+            CancelIo(d->handle);
+            GetOverlappedResult(d->handle, &ov, &got, TRUE);
+        } else if (GetOverlappedResult(d->handle, &ov, &got, FALSE) && got) {
+            lastReport = GetTickCount64();
+            const bool full = d->bluetooth ? buf[0] == 0x11 : buf[0] == 0x01;
+            if (full) {
+                const int side = d->side;
+                handlePs4Report(side, buf.data(), got, d->bluetooth);
+                lastFull = lastReport;
+                uint32_t now;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    now = fusion_[side].lastPs4Buttons;
+                }
+                const bool share = (now & kPs4Share) && !(prevButtons & kPs4Share);
+                prevButtons = now;
+                if (share) swapPs4Hands();
+            }
+        } else {
+            break;
+        }
+        if (GetTickCount64() - lastReport > 4000) break;
+        if (GetTickCount64() - lastFull > 1500) {  // short reports only: ask again
+            readCalibration();
+            d->lightDirty = true;
+            lastFull = GetTickCount64();
+        }
+    }
+    CloseHandle(ov.hEvent);
+    d->alive = false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    states_[d->side].connected = false;
+}
+
 void JoyCons::scan() {
     while (running_) {
         // Forget Joy-Cons that went away.
@@ -335,7 +582,8 @@ void JoyCons::scan() {
                 const std::wstring path = detail->DevicePath;
                 std::wstring lower = path;
                 for (auto& ch : lower) ch = towlower(ch);
-                if (lower.find(L"057e") == std::wstring::npos) continue;  // not Nintendo's
+                if (lower.find(L"057e") == std::wstring::npos && lower.find(L"054c") == std::wstring::npos)
+                    continue;  // not Nintendo's or Sony's
                 {
                     std::lock_guard<std::mutex> lock(devicesMutex_);
                     bool known = false;
@@ -348,14 +596,27 @@ void JoyCons::scan() {
                 HIDD_ATTRIBUTES attr{};
                 attr.Size = sizeof(attr);
                 int side = -1;
-                if (HidD_GetAttributes(h, &attr) && attr.VendorID == kNintendo)
+                bool ps4 = false;
+                const bool gotAttr = HidD_GetAttributes(h, &attr);
+                if (gotAttr && attr.VendorID == kNintendo)
                     side = attr.ProductID == kJoyConL ? 0 : attr.ProductID == kJoyConR ? 1 : -1;
+                if (gotAttr && attr.VendorID == kSony &&
+                    (attr.ProductID == kDs4A || attr.ProductID == kDs4B || attr.ProductID == kDs4Dongle)) {
+                    ps4 = true;
+                    side = 0;  // the first free hand: left, then right
+                }
+                if (side >= 0 && ps4 != (kind_ == kKindPs4)) side = -1;  // not the kind chosen
                 bool taken = false;
                 {
                     std::lock_guard<std::mutex> lock(devicesMutex_);
                     for (Device* d : devices_) taken |= d->side == side;
+                    if (ps4 && taken) {
+                        side = 1;
+                        taken = false;
+                        for (Device* d : devices_) taken |= d->side == side;
+                    }
                 }
-                if (side < 0 || taken) {  // not a Joy-Con, or that side is already in use
+                if (side < 0 || taken) {  // not a controller we know, or that hand is in use
                     CloseHandle(h);
                     continue;
                 }
@@ -363,27 +624,42 @@ void JoyCons::scan() {
                 d->path = path;
                 d->handle = h;
                 d->side = side;
+                d->ps4 = ps4;
+                d->dongle = ps4 && attr.ProductID == kDs4Dongle;
+                // Bluetooth HID devices carry the HID service's ID in their path.
+                d->bluetooth = lower.find(L"00001124-0000-1000-8000-00805f9b34fb") != std::wstring::npos ||
+                               lower.find(L"bthenum") != std::wstring::npos;
                 PHIDP_PREPARSED_DATA pp = nullptr;
                 if (HidD_GetPreparsedData(h, &pp)) {
                     HIDP_CAPS caps{};
                     if (HidP_GetCaps(pp, &caps) == HIDP_STATUS_SUCCESS) {
                         d->inLen = caps.InputReportByteLength;
                         d->outLen = caps.OutputReportByteLength;
+                        d->featureLen = caps.FeatureReportByteLength;
                     }
                     HidD_FreePreparsedData(pp);
                 }
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     fusion_[side] = Fusion();
+                    states_[side] = State();
                 }
                 std::lock_guard<std::mutex> lock(devicesMutex_);
                 devices_.push_back(d);
-                d->thread = std::thread(&JoyCons::readLoop, this, d);
+                d->thread = std::thread(ps4 ? &JoyCons::ps4Loop : &JoyCons::readLoop, this, d);
             }
             SetupDiDestroyDeviceInfoList(set);
         }
         for (int i = 0; i < 20 && running_; ++i) Sleep(100);  // look again in 2 s
     }
+}
+
+void JoyCons::setKind(int kind) {
+    kind = kind == kKindPs4 ? kKindPs4 : kKindJoyCon;
+    if (kind_.exchange(kind) == kind) return;
+    // Let go of the other kind; the scanner forgets them and looks for the new kind.
+    std::lock_guard<std::mutex> lock(devicesMutex_);
+    for (Device* d : devices_) d->alive = false;
 }
 
 void JoyCons::start() {

@@ -38,7 +38,7 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.8.6";
+const wchar_t* kVersion = L"v0.8.7";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -816,17 +816,35 @@ void Launcher::onCommand(int id, bool rightButton) {
         saveSettings();
         break;
     }
+    case IdJoyKind: {
+        // A small drop-down: which motion controllers to use.
+        HMENU m = CreatePopupMenu();
+        const int k = joycons_.kind();
+        AppendMenuW(m, MF_STRING | (k == JoyCons::kKindJoyCon ? MF_CHECKED : 0), 1, L"Joy-Cons (Nintendo Switch)");
+        AppendMenuW(m, MF_STRING | (k == JoyCons::kKindPs4 ? MF_CHECKED : 0), 2, L"PS4 controllers (DualShock 4)");
+        POINT pt;
+        GetCursorPos(&pt);
+        const int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd_, nullptr);
+        DestroyMenu(m);
+        if (pick == 1 || pick == 2) {
+            joycons_.setKind(pick == 2 ? JoyCons::kKindPs4 : JoyCons::kKindJoyCon);
+            saveSettings();
+            showToast(pick == 2 ? L"Using PS4 controllers. Connect them by USB or Bluetooth."
+                                : L"Using Joy-Cons.");
+        }
+        break;
+    }
     case IdJoySettings:
         joySet_.laserAngle = vr_.joyAim();  // SR / SL may have changed it
         if (editJoySettings(hwnd_, joySet_)) {
             applyJoySettings();
             saveSettings();
-            showToast(L"Joy-Con settings saved.");
+            showToast(L"Controller settings saved.");
         }
         break;
     case IdJoyRecenter:
         vr_.recenter();
-        showToast(L"Recentred. Point both Joy-Cons forward when you press it.");
+        showToast(L"Recentred. Point both controllers forward when you press it.");
         break;
     case IdCamSharp:
         mocapSharp_ = !mocapSharp_;
@@ -1022,6 +1040,7 @@ void Launcher::loadSettings() {
         joySet_.invTwist = fresh && GetPrivateProfileIntW(L"JoyCon", L"InvertTwist", 0, file.c_str()) != 0;
         applyJoySettings();
     }
+    joycons_.setKind(GetPrivateProfileIntW(L"JoyCon", L"Controller", 0, library::settingsFile().c_str()));
     vr_.setJoyCons(&joycons_);
     joycons_.start();  // looks for paired Joy-Cons every few seconds
 }
@@ -1058,6 +1077,8 @@ void Launcher::saveSettings() {
         WritePrivateProfileStringW(L"JoyCon", L"InvertTwist", joySet_.invTwist ? L"1" : L"0", file.c_str());
     }
     WritePrivateProfileStringW(L"JoyCon", L"Aim", std::to_wstring(vr_.joyAim()).c_str(), library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"JoyCon", L"Controller", std::to_wstring(joycons_.kind()).c_str(),
+                               library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Webcam", L"Sharp", mocapSharp_ ? L"1" : L"0", library::settingsFile().c_str());
 }
 
@@ -1846,34 +1867,44 @@ void Launcher::drawVr(float x0, float w, float h) {
         y += inner + 124;
     }
 
-    // 5. Joy-Cons.
+    // 5. Motion controllers: Joy-Cons or PS4 controllers.
     {
-        D2D1_RECT_F c5 = rect(x0, top + y, x0 + w, top + y + 176);
+        const bool ps4 = joycons_.kind() == JoyCons::kKindPs4;
+        D2D1_RECT_F c5 = rect(x0, top + y, x0 + w, top + y + 196);
         fill(c5, kPanel, 14);
         const JoyCons::State L = joycons_.state(0), R = joycons_.state(1);
         const bool any = L.connected || R.connected;
         fill(rect(c5.left, c5.top + 16, c5.left + 5, c5.bottom - 16), any ? kTeal : kCoral, 2);
-        text(L"5.  Joy-Cons (motion controllers)", rect(c5.left + 26, c5.top + 14, c5.right - 220, c5.top + 44), fHeading_, kInk);
+        text(L"5.  Motion controllers", rect(c5.left + 26, c5.top + 14, c5.left + 300, c5.top + 44), fHeading_, kInk);
+        button(rect(c5.left + 300, c5.top + 12, c5.left + 540, c5.top + 46),
+               ps4 ? L"Using: PS4 controllers  \u25BC" : L"Using: Joy-Cons  \u25BC", IdJoyKind, false);
         auto line = [](const wchar_t* name, const JoyCons::State& st) {
             if (!st.connected) return std::wstring(name) + L": not connected";
             if (GetTickCount64() > st.time + 1000)  // open, but no motion data: it reconnects itself
                 return std::wstring(name) + L": not sending, reconnecting\u2026";
             return std::wstring(name) + L": connected, battery " + std::to_wstring(st.battery * 25) + L"%";
         };
-        text(line(L"Left Joy-Con", L) + L"\n" + line(L"Right Joy-Con", R),
-             rect(c5.left + 26, c5.top + 48, c5.right - 220, c5.top + 92), fSmallWrap_, any ? kInk : kMuted);
-        text(L"Pair each one in Windows Settings > Bluetooth > Add device (hold the small button on its side "
-             L"rail until the lights run). Hold them like remotes: top end (ZL/ZR) forward, buttons up. The "
-             L"laser comes out of the top end: if it's off in game, tap SR (up) or SL (down) on the side rail "
-             L"until it lines up. Lay them down for a second now and then: they relearn their gyro. Settings: "
-             L"invert, auto-centre. ZL/ZR trigger, L/R grip, Capture/Home recentre. Card 2 must be on.",
-             rect(c5.left + 26, c5.top + 94, c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
+        text(ps4 ? line(L"Left hand (teal light)", L) + L"\n" + line(L"Right hand (coral light)", R)
+                 : line(L"Left Joy-Con", L) + L"\n" + line(L"Right Joy-Con", R),
+             rect(c5.left + 26, c5.top + 54, c5.right - 220, c5.top + 98), fSmallWrap_, any ? kInk : kMuted);
+        text(ps4 ? L"Plug them in by USB, or pair: hold Share + PS until the light flashes, then Windows Settings > "
+                   L"Bluetooth > Add device. Close DS4Windows, and turn off Steam's PlayStation controller support "
+                   L"(Steam > Settings > Controller) if they don't show up. Hold each flat like a remote, light bar "
+                   L"toward you: the laser comes out of the front (L2/R2) edge. R2/L2 trigger, R1/L1 grip, Cross and "
+                   L"Triangle buttons, Options menu, touchpad click recentres, Share swaps hands, Circle/Square tilt "
+                   L"the laser. Lay them down for a second now and then. Card 2 must be on."
+                 : L"Pair each one in Windows Settings > Bluetooth > Add device (hold the small button on its side "
+                   L"rail until the lights run). Hold them like remotes: top end (ZL/ZR) forward, buttons up. The "
+                   L"laser comes out of the top end: if it's off in game, tap SR (up) or SL (down) on the side rail "
+                   L"until it lines up. Lay them down for a second now and then: they relearn their gyro. Settings: "
+                   L"invert, auto-centre. ZL/ZR trigger, L/R grip, Capture/Home recentre. Card 2 must be on.",
+             rect(c5.left + 26, c5.top + 100, c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
         button(rect(c5.right - 196, c5.top + 28, c5.right - 24, c5.top + 66), L"Recenter", IdJoyRecenter, false);
         wchar_t jaim[64];
         swprintf(jaim, 64, L"Laser angle %d\u00B0", vr_.joyAim());
         button(rect(c5.right - 196, c5.top + 76, c5.right - 24, c5.top + 114), jaim, IdJoyAim, false);
         button(rect(c5.right - 196, c5.top + 124, c5.right - 24, c5.top + 162), L"Settings\u2026", IdJoySettings, false);
-        y += 188;
+        y += 208;
     }
 
     // Keys, and a fair-play note.

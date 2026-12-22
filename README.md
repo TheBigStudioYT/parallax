@@ -63,6 +63,13 @@ zip).
 
 ### Joy-Cons (motion controllers)
 
+> **PS4 controllers too (v0.8.7):** pick *PS4 controllers* in card 5's drop-down. Plug them
+> in by USB or pair them over Bluetooth (hold Share + PS until the light flashes). Each one
+> is a hand: the first is left (teal light), the second right (coral); Share swaps them.
+> Hold each flat like a remote with the light bar toward you; R2/L2 trigger, R1/L1 grip,
+> Cross and Triangle buttons, Options menu, touchpad click recentres. Close DS4Windows, and
+> turn off Steam's PlayStation controller support if they don't show up.
+
 Card 5 on the **Virtual headset** page uses Nintendo Switch Joy-Cons as VR controllers
 (`host/src/joycon.cpp`). Pair each one in Windows Settings > Bluetooth > Add device (hold
 the small sync button on its rail until the lights run); Parallax finds them by itself.

@@ -16,3 +16,7 @@ Used to fix and check Joy-Con motion (v0.8.6). Nothing here ships in the app.
 
 Build the tests with mingw like the host (see the commands in PLAN.md's history) and run
 them under Wine; the scripts have the paths of the machine they were written on.
+
+PS4 controllers (v0.8.7): `gen_ds4.py side x start seconds out.bin truth.csv [seed]` writes
+Bluetooth 0x11 reports at 250 Hz (2% lost) and a 0x05 calibration report (`out.bin.cal`);
+`psim.cpp` and `vc_ps4.cpp` are the PS4 versions of `jsim.cpp` and `vc.cpp`.

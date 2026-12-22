@@ -41,9 +41,15 @@ public:
         float rot[4] = {1, 0, 0, 0};
         int battery = 0;        // 0..4
         uint32_t epoch = 0;     // goes up when the orientation restarts (recentre then)
+        bool ps4 = false;       // a PS4 controller (DualShock 4) standing in for this hand
     };
 
     ~JoyCons() { stop(); }
+
+    // Which kind of controller to look for (the launcher's drop-down).
+    enum Kind { kKindJoyCon = 0, kKindPs4 = 1 };
+    void setKind(int kind);
+    int kind() const { return kind_; }
 
     void start();  // looks for Joy-Cons now and every few seconds
     void stop();
@@ -58,12 +64,22 @@ public:
     void setCalibration(int side, const uint8_t* cal24, bool user);
     bool hasCalibration(int side);
 
+    // PS4 controllers (DualShock 4, USB or Bluetooth): each one is a whole hand. Its
+    // buttons are turned into the Joy-Con ones that hand uses (see ps4Buttons), so the
+    // rest of the app treats it as a Joy-Con. `report` starts with its report ID.
+    void handlePs4Report(int side, const uint8_t* report, size_t size, bool bluetooth);
+    // The calibration feature report (0x02 over USB, 0x05 over Bluetooth), with its ID.
+    void setPs4Calibration(int side, const uint8_t* report, size_t size, bool bluetooth);
+
 private:
     struct Device;
     void scan();
     void readLoop(Device* d);
+    void ps4Loop(Device* d);
+    void swapPs4Hands();
 
     std::atomic<bool> running_{false};
+    std::atomic<int> kind_{kKindJoyCon};
     std::thread scanner_;
     std::mutex mutex_;  // guards states_ and fusion state
     State states_[2];
@@ -87,7 +103,13 @@ private:
         float gyroScale[3] = {0.070f, 0.070f, 0.070f};
         bool haveCalibration = false;  // from the Joy-Con
         bool haveUserCalibration = false;
+        // PS4 controller: accelerometer zero and g a count, last sensor clock (5.33 us).
+        float accOrigin[3] = {};
+        float accScale[3] = {1 / 8192.0f, 1 / 8192.0f, 1 / 8192.0f};
+        int lastStamp = -1;
+        uint32_t lastPs4Buttons = 0;
     } fusion_[2];
+    void fuse(Fusion& f, const float acc[3], const float gyro[3], float dt);
 
     std::mutex devicesMutex_;
     std::vector<Device*> devices_;
