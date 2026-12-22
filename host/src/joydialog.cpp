@@ -7,7 +7,7 @@
 
 namespace {
 
-enum : int { IdCenterTime = 101, IdCenterMax, IdLaser, IdInvTurn, IdInvTilt, IdInvTwist, IdSave, IdCancel };
+enum : int { IdCenterTime = 101, IdCenterMax, IdLaser, IdDeadZone, IdInvTurn, IdInvTilt, IdInvTwist, IdSave, IdCancel };
 
 struct Ctx {
     JoySettings* s = nullptr;
@@ -58,6 +58,9 @@ LRESULT CALLBACK Proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         y += 34;
         add(dlg, *c, L"STATIC", L"Laser angle: degrees up from the top end (-60 to 90)", label, 0, 16, y, 420, 20);
         add(dlg, *c, L"EDIT", std::to_wstring(s.laserAngle).c_str(), edit, IdLaser, 446, y - 3, 70, 24, WS_EX_CLIENTEDGE);
+        y += 34;
+        add(dlg, *c, L"STATIC", L"Stick dead zone, % (raise it if a stick drifts)", label, 0, 16, y, 420, 20);
+        add(dlg, *c, L"EDIT", std::to_wstring(s.deadZone).c_str(), edit, IdDeadZone, 446, y - 3, 70, 24, WS_EX_CLIENTEDGE);
         y += 40;
         add(dlg, *c, L"STATIC", L"Invert (if a Joy-Con moves the opposite way):", label, 0, 16, y, 400, 20);
         y += 26;
@@ -80,6 +83,7 @@ LRESULT CALLBACK Proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             s.centerTime = readNum(dlg, IdCenterTime, s.centerTime, 0, 600);
             s.centerMax = readNum(dlg, IdCenterMax, s.centerMax, 0, 180);
             s.laserAngle = int(std::lround(readNum(dlg, IdLaser, float(s.laserAngle), -60, 90)));
+            s.deadZone = int(std::lround(readNum(dlg, IdDeadZone, float(s.deadZone), 0, 60)));
             s.invTurn = IsDlgButtonChecked(dlg, IdInvTurn) == BST_CHECKED;
             s.invTilt = IsDlgButtonChecked(dlg, IdInvTilt) == BST_CHECKED;
             s.invTwist = IsDlgButtonChecked(dlg, IdInvTwist) == BST_CHECKED;
@@ -122,8 +126,8 @@ bool editJoySettings(HWND owner, JoySettings& s) {
     c.dpi = dpiFn ? int(dpiFn(owner)) : 96;
     c.font = CreateFontW(-MulDiv(10, c.dpi, 72), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
                          L"Segoe UI");
-    // Size the window so its inside is 532 x 236 (at 96 dpi), centred on the launcher.
-    RECT r = {0, 0, px(c, 532), px(c, 236)};
+    // Size the window so its inside is 532 x 270 (at 96 dpi), centred on the launcher.
+    RECT r = {0, 0, px(c, 532), px(c, 270)};
     const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     AdjustWindowRectEx(&r, style, FALSE, WS_EX_DLGMODALFRAME);
     RECT o{};

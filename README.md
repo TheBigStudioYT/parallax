@@ -67,6 +67,8 @@ zip).
   turns on the controls and touchpad, finds your Joy-Cons or PS4 controllers (asking about
   any it sees in Bluetooth, or helping you pair them), then starts SteamVR.
 - **Restart** (bottom of the sidebar) closes Parallax and opens it again.
+- **Stick drift** (v0.8.10): each stick learns where it rests and ignores small pushes
+  around it (dead zone 20%, change it in card 5's Settings).
 - **Update** looks in your Downloads folder for the newest Parallax download
   (`parallax-host.zip`), and installs it and restarts if it's newer.
 

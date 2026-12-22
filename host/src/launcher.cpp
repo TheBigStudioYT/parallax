@@ -39,9 +39,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.8.9";
+const wchar_t* kVersion = L"v0.8.10";
 // Lets Update read the version of a downloaded copy.
-__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.8.9";
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.8.10";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -1218,6 +1218,7 @@ void Launcher::loadSettings() {
         joySet_.centerTime = std::clamp(readF(L"AutoCentreSeconds", 6.0f), 0.0f, 600.0f);
         joySet_.centerMax = std::clamp(readF(L"AutoCentreMaxSpeed", 3.0f), 0.0f, 180.0f);
         joySet_.laserAngle = vr_.joyAim();
+        joySet_.deadZone = std::clamp(int(GetPrivateProfileIntW(L"JoyCon", L"StickDeadZone", 20, file.c_str())), 0, 60);
         // v0.8.6 fixed the turning directions themselves, so inverts ticked before then
         // (to work around them) would now reverse a correct Joy-Con: start them off.
         const bool fresh = GetPrivateProfileIntW(L"JoyCon", L"Motion", 0, file.c_str()) >= 2;
@@ -1235,6 +1236,7 @@ void Launcher::applyJoySettings() {
     vr_.setJoyAutoCenter(joySet_.centerTime, joySet_.centerMax);
     vr_.setJoyAim(joySet_.laserAngle);
     vr_.setJoyInvert(joySet_.invTurn, joySet_.invTilt, joySet_.invTwist);
+    joycons_.setDeadZone(joySet_.deadZone / 100.0f);
 }
 
 void Launcher::saveSettings() {
@@ -1258,6 +1260,7 @@ void Launcher::saveSettings() {
         for (const wchar_t* old : {L"AutoCenter", L"CenterTime", L"CenterMax"})  // older versions' keys
             WritePrivateProfileStringW(L"JoyCon", old, nullptr, file.c_str());
         WritePrivateProfileStringW(L"JoyCon", L"Motion", L"2", file.c_str());
+        WritePrivateProfileStringW(L"JoyCon", L"StickDeadZone", std::to_wstring(joySet_.deadZone).c_str(), file.c_str());
         WritePrivateProfileStringW(L"JoyCon", L"InvertTurn", joySet_.invTurn ? L"1" : L"0", file.c_str());
         WritePrivateProfileStringW(L"JoyCon", L"InvertTilt", joySet_.invTilt ? L"1" : L"0", file.c_str());
         WritePrivateProfileStringW(L"JoyCon", L"InvertTwist", joySet_.invTwist ? L"1" : L"0", file.c_str());

@@ -51,6 +51,9 @@ public:
     enum Kind { kKindJoyCon = 0, kKindPs4 = 1 };
     void setKind(int kind);
     int kind() const { return kind_; }
+    // Stick dead zone (0..0.6): how far a stick must move from where it rests to count.
+    // Where it rests is learnt too, so a drifting stick stays still.
+    void setDeadZone(float dz) { deadZone_ = dz; }
 
     void start();  // looks for Joy-Cons now and every few seconds
     void stop();
@@ -81,6 +84,14 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<int> kind_{kKindJoyCon};
+    std::atomic<float> deadZone_{0.2f};
+    struct StickCal {
+        float cx = 0, cy = 0;        // where it rests
+        float lx = 0, ly = 0;        // last reading
+        float steady = 0;            // seconds it hasn't moved
+        bool init = false;
+    };
+    void stick(StickCal& c, float x, float y, float dt, float out[2]);
     std::thread scanner_;
     std::mutex mutex_;  // guards states_ and fusion state
     State states_[2];
@@ -109,6 +120,7 @@ private:
         float accScale[3] = {1 / 8192.0f, 1 / 8192.0f, 1 / 8192.0f};
         int lastStamp = -1;
         uint32_t lastPs4Buttons = 0;
+        StickCal sticks[2];  // Joy-Con: [0]; PS4: [0] left, [1] right
     } fusion_[2];
     void fuse(Fusion& f, const float acc[3], const float gyro[3], float dt);
 

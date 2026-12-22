@@ -402,3 +402,11 @@ Downloads; version from a PARALLAX_VERSION= mark, or the UTF-16 "v0.x.y" in olde
 the running exe is renamed to parallax-host.old.exe, the new one written, restart; the
 old copy is deleted at the next start). Tested in Wine: the setup questions, update from
 a zip (replaced, restarted, cleaned up).
+
+v0.8.10: stick drift. Each stick (Joy-Con, PS4 left and right) learns where it rests: at
+connect (if within 0.4 of the middle) and whenever it sits dead still (within 2 counts)
+for 1.5 s inside 0.45 of the middle, the centre eases onto it (0.5 s). Round dead zone
+around that centre, default 20%, typed in Settings ([JoyCon] StickDeadZone); the range is
+rescaled to the room left toward the edge, so a full push still reads 1.0. Test
+(tools/joycon_sim/drift.cpp): a stick resting at +0.27/-0.15 never moves anything; full
+push 1.00; one that settles at +0.35 after a push stops within ~2 s.

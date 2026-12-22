@@ -8,6 +8,7 @@ struct JoySettings {
     float centerTime = 6;     // seconds to ease the average heading back to straight ahead; 0 = off
     float centerMax = 3;      // the fastest it eases back, degrees a second
     int laserAngle = 20;      // degrees the laser is lifted from the Joy-Con's top end
+    int deadZone = 20;        // stick dead zone, % of full tilt (stops stick drift)
     bool invTurn = false, invTilt = false, invTwist = false;
 };
 

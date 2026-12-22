@@ -201,16 +201,13 @@ void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
     st.buttons = uint32_t(d[3]) | (uint32_t(d[4]) << 8) | (uint32_t(d[5]) << 16);
     const uint8_t* sp = d + (side == 0 ? 6 : 9);
     const int sx = sp[0] | ((sp[1] & 0xF) << 8), sy = (sp[1] >> 4) | (sp[2] << 4);
-    auto axis = [](int v) {
-        float f = (v - 2048) / 1400.0f;
-        if (std::fabs(f) < 0.12f) return 0.0f;  // dead zone
-        return std::clamp(f, -1.0f, 1.0f);
-    };
+    float v[2];
+    stick(fusion_[side].sticks[0], (sx - 2048) / 1400.0f, (sy - 2048) / 1400.0f, 0.015f, v);
     // The left Joy-Con's stick is that hand's thumbstick; the right one's turns your view.
-    st.stick[0] = side == 0 ? axis(sx) : 0;
-    st.stick[1] = side == 0 ? axis(sy) : 0;
-    st.look[0] = side == 1 ? axis(sx) : 0;
-    st.look[1] = side == 1 ? axis(sy) : 0;
+    st.stick[0] = side == 0 ? v[0] : 0;
+    st.stick[1] = side == 0 ? v[1] : 0;
+    st.look[0] = side == 1 ? v[0] : 0;
+    st.look[1] = side == 1 ? v[1] : 0;
 
     Fusion& f = fusion_[side];
     for (int k = 0; k < 3; ++k) {  // three samples, 5 ms apart
@@ -416,15 +413,9 @@ void JoyCons::handlePs4Report(int side, const uint8_t* d, size_t n, bool bt) {
     f.lastPs4Buttons = b;
     st.buttons = b & ~kPs4Share;
     // Left stick: this hand's thumbstick. Right stick: turns and tilts your view. Up = +y.
-    auto axis = [](int v) {
-        float f = (v - 128) / 110.0f;
-        if (std::fabs(f) < 0.12f) return 0.0f;
-        return std::clamp(f, -1.0f, 1.0f);
-    };
-    st.stick[0] = axis(c[0]);
-    st.stick[1] = -axis(c[1]);
-    st.look[0] = axis(c[2]);
-    st.look[1] = -axis(c[3]);
+    // (Filtered after the motion below, which works out the time step.)
+    const float lsx = (c[0] - 128) / 110.0f, lsy = -(c[1] - 128) / 110.0f;
+    const float rsx = (c[2] - 128) / 110.0f, rsy = -(c[3] - 128) / 110.0f;
 
     // Motion: one sample a report (every 4 ms or so); time from the controller's clock.
     const int stamp = c[9] | (c[10] << 8);
@@ -436,6 +427,8 @@ void JoyCons::handlePs4Report(int side, const uint8_t* d, size_t n, bool bt) {
         else if (ticks == 0) { f.lastStamp = stamp; return; }  // the same sample again
     }
     f.lastStamp = stamp;
+    stick(f.sticks[0], lsx, lsy, dt, st.stick);
+    stick(f.sticks[1], rsx, rsy, dt, st.look);
     float acc[3], gyro[3];
     for (int i = 0; i < 3; ++i) {
         gyro[i] = (le16(c + 12 + 2 * i) - f.gyroOrigin[i]) * f.gyroScale[i];
@@ -443,6 +436,41 @@ void JoyCons::handlePs4Report(int side, const uint8_t* d, size_t n, bool bt) {
     }
     fuse(f, acc, gyro, dt);
     std::memcpy(st.rot, f.q, sizeof(st.rot));
+}
+
+// Sticks. A worn stick doesn't come back to the middle ("stick drift"): it rests a little
+// off, and the game sees a small push all the time. So: learn where it rests (it sits
+// perfectly still there for a while, which a thumb doesn't), measure from there, and
+// ignore anything inside the dead zone (round, not per axis, so diagonals stay smooth).
+void JoyCons::stick(StickCal& c, float x, float y, float dt, float out[2]) {
+    const float dz = std::clamp(float(deadZone_), 0.0f, 0.6f);
+    if (!c.init) {
+        // Connected while resting (most likely): start from there if it's near the middle.
+        if (std::hypot(x, y) < 0.4f) c.cx = x, c.cy = y;
+        c.lx = x, c.ly = y;
+        c.init = true;
+    }
+    const bool still = std::fabs(x - c.lx) < 0.02f && std::fabs(y - c.ly) < 0.02f;
+    c.steady = still ? c.steady + dt : 0;
+    c.lx = x, c.ly = y;
+    // Sitting dead still (a thumb always wobbles) not far from the real middle: that's where
+    // it rests now, so ease the middle onto it. Far out it's a push held, so leave it.
+    if (c.steady > 1.5f && std::hypot(x, y) < 0.45f) {
+        const float k = std::min(1.0f, dt / 0.5f);
+        c.cx += (x - c.cx) * k;
+        c.cy += (y - c.cy) * k;
+    }
+    const float dx = x - c.cx, dy = y - c.cy, r = std::hypot(dx, dy);
+    if (r <= dz || r < 1e-6f) {
+        out[0] = out[1] = 0;
+        return;
+    }
+    // Room left toward the edge from where it rests (less on the side it drifts to), so a
+    // full push still reads full.
+    const float toward = (c.cx * dx + c.cy * dy) / r;
+    const float m = std::min(1.0f, (r - dz) / std::max(0.1f, 1.0f - dz - toward)) / r;
+    out[0] = std::clamp(dx * m, -1.0f, 1.0f);
+    out[1] = std::clamp(dy * m, -1.0f, 1.0f);
 }
 
 // Share on either PS4 controller: swap which hand each one is (or move a lone one across).
