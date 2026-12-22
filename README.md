@@ -69,6 +69,9 @@ zip).
 - **Restart** (bottom of the sidebar) closes Parallax and opens it again.
 - **Stick drift** (v0.8.10): each stick learns where it rests and ignores small pushes
   around it (dead zone 20%, change it in card 5's Settings).
+- **Gorilla Tag mode** (v0.8.11, card 5; on by itself while Gorilla Tag runs): the trigger
+  (ZR/ZL, R2/L2) grabs with the whole hand, and a hand only touches the ground while you
+  hold its trigger, so the swing back doesn't pull you back. Longer, bouncier strokes.
 - **Update** looks in your Downloads folder for the newest Parallax download
   (`parallax-host.zip`), and installs it and restarts if it's newer.
 

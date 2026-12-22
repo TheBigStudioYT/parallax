@@ -60,7 +60,7 @@ private:
         IdPlayAction, IdPlayStop, IdPlayBack,
         IdNavVr, IdVrDriver, IdVrToggle, IdVrLook, IdVrReach, IdVrAim, IdVrDrop,
         IdCamToggle, IdCamPick, IdCamGain, IdCamFlip, IdCamSharp, IdJoyRecenter, IdJoyAim, IdJoySettings, IdJoyKind,
-        IdQuickStart, IdRestart, IdUpdate,
+        IdQuickStart, IdRestart, IdUpdate, IdGorilla,
         IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
         IdApp = 1000,  // IdApp + index into apps_
@@ -224,6 +224,11 @@ private:
     std::vector<std::wstring> quickAsked_; // Bluetooth names already offered
     bool quickSettingsOpened_ = false;
     void checkForUpdate();
+    // Gorilla Tag mode: 0 = on while Gorilla Tag runs (auto), 1 = always on, 2 = off.
+    int gorillaSetting_ = 0;
+    bool gorillaRunning_ = false;
+    ULONGLONG lastGorillaCheck_ = 0;
+    void updateGorillaMode();
     JoySettings joySet_;             // Joy-Cons: auto-centre, laser angle, invert
     bool vrHaveSteamVr_ = false, vrInstalled_ = false, vrOutdated_ = false, vrSteamRunning_ = false;
     int vrLook_ = 2, vrReach_ = 2;  // indexes into kVrSpeeds

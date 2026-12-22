@@ -284,7 +284,9 @@ void VrControl::loop() {
     uint32_t jcEpoch[2] = {0, 0};
     float jcAvgHeading[2] = {0, 0};   // each Joy-Con's heading, averaged over ~5 s (auto-centre)
     uint32_t jcLastButtons[2] = {0, 0};
-    float stickLook[2] = {0, 0};  // the controllers' look sticks (last loop's)
+    float stickLook[2] = {0, 0};
+    bool gtPressed[2] = {false, false};  // Gorilla Tag: trigger held last loop
+    ULONGLONG gtReleased[2] = {0, 0};    // when it was let go  // the controllers' look sticks (last loop's)
     Quat jcLastRaw[2] = {{1, 0, 0, 0}, {1, 0, 0, 0}};
     // Windows doesn't count Joy-Cons or the webcam as using the PC, so while you play with
     // them it keeps the screen saver, screen-off and sleep away itself.
@@ -566,20 +568,36 @@ void VrControl::loop() {
                 rotate(jcRot[h], fwd, dir);
                 toWorld(h == 0 ? -0.2f : 0.2f, 0, -0.05f, shoulder);
                 shoulder[1] = headHeight - 0.3f;
-                const float arm = 0.7f * reach * mocapGain_;
+                const bool gorilla = gorilla_;
+                // Gorilla Tag: longer arms, so a swing of the controller moves the hand further.
+                const float arm = 0.7f * reach * mocapGain_ * (gorilla ? 1.45f : 1.0f);
                 float target[3];
                 for (int i = 0; i < 3; ++i) target[i] = shoulder[i] + dir[i] * arm;
                 // Below the ground the hand slides back along it instead (walks you forward),
                 // as with webcam hands.
                 const float ground = headHeight - handDrop_;
-                if (target[1] < ground && pitch < 0.3f) {
+                const bool pressing = jc[h].buttons & (h == 0 ? JoyCons::kZL : JoyCons::kZR);
+                if (gorilla && !pressing) {
+                    // Not holding the trigger: the hand stays clear of the ground, so swinging
+                    // it back for the next stroke can't push you back where you came from.
+                    // Letting go mid-stroke lifts it fast: the game turns that into a launch.
+                    target[1] = std::max(target[1], ground + 0.12f);
+                } else if (target[1] < ground && pitch < 0.3f) {
                     const float extra = ground - target[1];
-                    target[1] = ground - 0.04f;
-                    target[0] += sy * extra;  // backward is (sin yaw, 0, cos yaw)
-                    target[2] += cy * extra;
+                    // Holding the trigger in Gorilla Tag: press into the ground a little more,
+                    // for a firmer push.
+                    target[1] = ground - (gorilla ? 0.08f : 0.04f);
+                    const float push = gorilla ? 1.3f : 1.0f;
+                    target[0] += sy * extra * push;  // backward is (sin yaw, 0, cos yaw)
+                    target[2] += cy * extra * push;
                 }
+                if (gtPressed[h] && !pressing) gtReleased[h] = now;
+                gtPressed[h] = pressing;
                 const float k = std::min(1.0f, 80.0f * dt);
-                for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * k;
+                // Just let go in Gorilla Tag: lift at once, but bring the hand forward from
+                // where it pushed over about a third of a second, not in one jump.
+                const float kf = gorilla && !pressing && now - gtReleased[h] < 350 ? std::min(1.0f, 8.0f * dt) : k;
+                for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * (i == 1 ? k : kf);
                 resting[h] = false;
                 continue;
             }
@@ -712,8 +730,17 @@ void VrControl::loop() {
             const uint32_t b = jc[h].buttons;
             auto& H = s.hands[h];
             const bool left = h == 0;
-            if (b & (left ? JoyCons::kZL : JoyCons::kZR)) H.buttons |= vrlink::kTrigger;
-            if (b & (left ? JoyCons::kL : JoyCons::kR)) H.buttons |= vrlink::kGrip;
+            const bool trig = b & (left ? JoyCons::kZL : JoyCons::kZR);
+            if (gorilla_) {
+                // Gorilla Tag: ZL / ZR (L2 / R2) grab with the whole hand (grip + trigger).
+                if (trig || (b & (left ? JoyCons::kL : JoyCons::kR))) {
+                    H.buttons |= vrlink::kTrigger | vrlink::kGrip;
+                    H.trigger = H.grip = 1;
+                }
+            } else {
+                if (trig) H.buttons |= vrlink::kTrigger;
+                if (b & (left ? JoyCons::kL : JoyCons::kR)) H.buttons |= vrlink::kGrip;
+            }
             if (b & (left ? JoyCons::kLeft : JoyCons::kA)) H.buttons |= vrlink::kPrimary;
             if (b & (left ? JoyCons::kUp : JoyCons::kB)) H.buttons |= vrlink::kSecondary;
             if (b & (left ? JoyCons::kMinus : JoyCons::kPlus)) H.buttons |= vrlink::kMenu;

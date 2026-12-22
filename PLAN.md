@@ -410,3 +410,14 @@ around that centre, default 20%, typed in Settings ([JoyCon] StickDeadZone); the
 rescaled to the room left toward the edge, so a full push still reads 1.0. Test
 (tools/joycon_sim/drift.cpp): a stick resting at +0.27/-0.15 never moves anything; full
 push 1.00; one that settles at +0.35 after a push stops within ~2 s.
+
+v0.8.11: Gorilla Tag mode (card 5: auto / on / off; auto = while "Gorilla Tag.exe" runs,
+checked every 2 s; [JoyCon] GorillaMode). Found why "my hand grips the ground and I come
+right back": the arm model kept any hand pointing below the ground sliding along it, so
+the return swing dragged forward on the floor too. In Gorilla Tag mode a motion-controller
+hand only touches the ground while its trigger (ZL/ZR, L2/R2) is held; otherwise it stays
+12 cm above it, and on release it lifts at once and comes forward over ~1/3 s. The
+trigger (and L/R, L1/R1) grabs with the whole hand (grip + trigger). Arms 1.45x longer
+(more movement per swing) and a 1.3x firmer push while pressing. Harness gt.cpp: normal
+mode keeps the hand at ground height on the return swing; Gorilla Tag mode lifts it to
+ground + 12 cm, and the pressed stroke is 1.24 m instead of 0.73 m.

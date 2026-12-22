@@ -2,6 +2,7 @@
 
 #include <commdlg.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -39,9 +40,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.8.10";
+const wchar_t* kVersion = L"v0.8.11";
 // Lets Update read the version of a downloaded copy.
-__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.8.10";
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.8.11";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -837,6 +838,11 @@ void Launcher::onCommand(int id, bool rightButton) {
             quickStart();
         }
         break;
+    case IdGorilla:
+        gorillaSetting_ = (gorillaSetting_ + 1) % 3;
+        updateGorillaMode();
+        saveSettings();
+        break;
     case IdRestart:
         if (!quick::restart(hwnd_)) showToast(L"Couldn't restart Parallax.");
         break;
@@ -1009,6 +1015,7 @@ void Launcher::showToast(const std::wstring& message) {
 void Launcher::tick() {
     if (!toast_.empty() && GetTickCount64() >= toastUntil_) toast_.clear();
     if (quickState_ && !quickBusy_) quickStep();
+    if (GetTickCount64() - lastGorillaCheck_ >= 2000) updateGorillaMode();
     if (page_ == PageVr) refreshVrStatus();
     // While waiting for a headset, look again every few seconds so plugging it in just works.
     if (page_ == PageImport && GetTickCount64() - lastDevicePoll_ >= 3000) {
@@ -1153,6 +1160,26 @@ void Launcher::quickStep() {
     quickBusy_ = false;
 }
 
+void Launcher::updateGorillaMode() {
+    lastGorillaCheck_ = GetTickCount64();
+    bool running = false;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        for (BOOL ok = Process32FirstW(snap, &pe); ok && !running; ok = Process32NextW(snap, &pe))
+            running = _wcsicmp(pe.szExeFile, L"Gorilla Tag.exe") == 0;
+        CloseHandle(snap);
+    }
+    const bool was = vr_.gorillaMode();
+    gorillaRunning_ = running;
+    const bool on = gorillaSetting_ == 1 || (gorillaSetting_ == 0 && running);
+    vr_.setGorillaMode(on);
+    if (on != was && gorillaSetting_ == 0)
+        showToast(on ? L"Gorilla Tag started: Gorilla Tag mode on."
+                     : L"Gorilla Tag closed: Gorilla Tag mode off.");
+}
+
 void Launcher::checkForUpdate() {
     quick::Update u;
     std::wstring error;
@@ -1228,6 +1255,7 @@ void Launcher::loadSettings() {
         applyJoySettings();
     }
     joycons_.setKind(GetPrivateProfileIntW(L"JoyCon", L"Controller", 0, library::settingsFile().c_str()));
+    gorillaSetting_ = std::clamp(int(GetPrivateProfileIntW(L"JoyCon", L"GorillaMode", 0, library::settingsFile().c_str())), 0, 2);
     vr_.setJoyCons(&joycons_);
     joycons_.start();  // looks for paired Joy-Cons every few seconds
 }
@@ -1266,6 +1294,8 @@ void Launcher::saveSettings() {
         WritePrivateProfileStringW(L"JoyCon", L"InvertTwist", joySet_.invTwist ? L"1" : L"0", file.c_str());
     }
     WritePrivateProfileStringW(L"JoyCon", L"Aim", std::to_wstring(vr_.joyAim()).c_str(), library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"JoyCon", L"GorillaMode", std::to_wstring(gorillaSetting_).c_str(),
+                               library::settingsFile().c_str());
     WritePrivateProfileStringW(L"JoyCon", L"Controller", std::to_wstring(joycons_.kind()).c_str(),
                                library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Webcam", L"Sharp", mocapSharp_ ? L"1" : L"0", library::settingsFile().c_str());
@@ -2081,6 +2111,12 @@ void Launcher::drawVr(float x0, float w, float h) {
         text(L"5.  Motion controllers", rect(c5.left + 26, c5.top + 14, c5.left + 300, c5.top + 44), fHeading_, kInk);
         button(rect(c5.left + 300, c5.top + 12, c5.left + 540, c5.top + 46),
                ps4 ? L"Using: PS4 controllers  \u25BC" : L"Using: Joy-Cons  \u25BC", IdJoyKind, false);
+        {
+            const bool gOn = vr_.gorillaMode();
+            std::wstring g = gorillaSetting_ == 1 ? L"Gorilla Tag mode: on" : gorillaSetting_ == 2 ? L"Gorilla Tag mode: off"
+                             : gOn ? L"Gorilla Tag mode: auto (on)" : L"Gorilla Tag mode: auto";
+            button(rect(c5.left + 552, c5.top + 12, c5.left + 800, c5.top + 46), g, IdGorilla, gOn);
+        }
         auto line = [](const wchar_t* name, const JoyCons::State& st) {
             if (!st.connected) return std::wstring(name) + L": not connected";
             if (GetTickCount64() > st.time + 1000)  // open, but no motion data: it reconnects itself
@@ -2095,19 +2131,20 @@ void Launcher::drawVr(float x0, float w, float h) {
                    L"(Steam > Settings > Controller) if they don't show up. Hold each flat like a remote, light bar "
                    L"toward you: the laser comes out of the front (L2/R2) edge. R2/L2 trigger, R1/L1 grip, Cross and "
                    L"Triangle buttons, Options menu, right stick turns and looks, touchpad click recentres, Share "
-                   L"swaps hands, Circle/Square tilt the laser. Card 2 must be on."
+                   L"swaps hands, Circle/Square tilt the laser. Gorilla Tag mode: R2/L2 grab, and a hand only touches the "
+                   L"ground while you hold its trigger."
                  : L"Pair each one in Windows Settings > Bluetooth > Add device (hold the small button on its side "
                    L"rail until the lights run). Hold them like remotes: top end (ZL/ZR) forward, buttons up. The "
                    L"laser comes out of the top end: if it's off in game, tap SR (up) or SL (down) on the side rail "
                    L"until it lines up. Lay them down for a second now and then: they relearn their gyro. Settings: "
                    L"invert, auto-centre. ZL/ZR trigger, L/R grip, right stick turns and looks, Capture/Home "
-                   L"recentre. Card 2 must be on.",
+                   L"recentre. Gorilla Tag mode: ZR/ZL grab, a hand only touches the ground while its trigger is held.",
              rect(c5.left + 26, c5.top + 100, c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
-        button(rect(c5.right - 196, c5.top + 28, c5.right - 24, c5.top + 66), L"Recenter", IdJoyRecenter, false);
+        button(rect(c5.right - 196, c5.top + 56, c5.right - 24, c5.top + 92), L"Recenter", IdJoyRecenter, false);
         wchar_t jaim[64];
         swprintf(jaim, 64, L"Laser angle %d\u00B0", vr_.joyAim());
-        button(rect(c5.right - 196, c5.top + 76, c5.right - 24, c5.top + 114), jaim, IdJoyAim, false);
-        button(rect(c5.right - 196, c5.top + 124, c5.right - 24, c5.top + 162), L"Settings\u2026", IdJoySettings, false);
+        button(rect(c5.right - 196, c5.top + 100, c5.right - 24, c5.top + 136), jaim, IdJoyAim, false);
+        button(rect(c5.right - 196, c5.top + 144, c5.right - 24, c5.top + 180), L"Settings\u2026", IdJoySettings, false);
         y += 208;
     }
 

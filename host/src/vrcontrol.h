@@ -62,6 +62,11 @@ public:
     void setJoyAutoCenter(float seconds, float maxSpeed) { joyCenterTime_ = seconds, joyCenterMax_ = maxSpeed; }
     // Joy-Cons: reverse turning left/right, tilting up/down, or twisting.
     void setJoyInvert(bool turn, bool tilt, bool twist) { joyInvTurn_ = turn, joyInvTilt_ = tilt, joyInvTwist_ = twist; }
+    // Gorilla Tag mode (motion controllers): the trigger grabs with the whole hand, a hand
+    // only touches the ground while its trigger is held (so the return swing doesn't drag
+    // you back), and the arms move further. The launcher turns it on while the game runs.
+    void setGorillaMode(bool on) { gorilla_ = on; }
+    bool gorillaMode() const { return gorilla_; }
     static constexpr int kJoyAimMin = -60, kJoyAimMax = 90;
     // How far below your head a hand goes when you touch its zone (metres). Games like
     // Gorilla Tag hold your body up on your hands, so this is roughly how high you stand.
@@ -120,5 +125,6 @@ private:
     std::atomic<int> joyAim_{20};
     std::atomic<float> joyCenterTime_{6.0f}, joyCenterMax_{3.0f};
     std::atomic<bool> joyInvTurn_{false}, joyInvTilt_{false}, joyInvTwist_{false};
+    std::atomic<bool> gorilla_{false};
     std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f}, aimTilt_{0.0f}, handDrop_{0.55f};
 };
