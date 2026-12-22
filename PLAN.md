@@ -458,3 +458,15 @@ right hand's is SteamVR's system button. Now PS4 Options (either pad) and a tap 
 right Joy-Con's Home press the left hand's menu (what Tab presses; the game's menu); hold
 Home 0.8 s to recentre (was a press). Left Joy-Con - and right + unchanged. menu.cpp
 checks each.
+
+v0.8.16: arms rebuilt on Gorilla Tag's own locomotion rules (Another-Axiom/GorillaLocomotion,
+MIT: a touching hand sticks and the body moves by minus its motion; leaving the ground
+with a fast average body speed launches). The user's drawing: controller centred = elbows
+bent, hands at your sides. Tip forward / down: the hand reaches out to the ground in front
+(0.10 m at centre, 0.56 m at 30 deg, 0.79 m at 60); tip up: forward and up; turn: the arm
+swings (heading from the controller's right side, clear even pointing down). Trigger held:
+hand onto the ground (or a wall, if pressed while reaching up) and tipping back drags it
+back, behind you past centre. While down it never moves forward (that threw you
+backward), and on letting go it lifts first (120 ms) then swings forward. row.cpp copies
+the locomotion rules: 5 strokes 15.7 m, pointing 40 deg right goes 36 deg right, no
+backward speed, upward at most 0.18 m/s.
