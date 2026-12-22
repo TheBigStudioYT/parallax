@@ -78,6 +78,8 @@ zip).
 - **Arms and walking** (v0.8.13): arms bend at the elbow (hands at your sides when you
   point down, reaching out when you point up), you move the way the controller points
   when you push, and launches are gentler.
+- **Mic overlay** (v0.8.14): a mic button and a level meter in the top-right corner while
+  the controls are on. Click it or press Ctrl+M to mute / unmute your mic for voice chat.
 - **Update** looks in your Downloads folder for the newest Parallax download
   (`parallax-host.zip`), and installs it and restarts if it's newer.
 

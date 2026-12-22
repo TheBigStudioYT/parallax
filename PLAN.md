@@ -441,3 +441,12 @@ jump) - a hand slammed into the ground was bouncing you upward. (3) Direction: a
 hand slides back opposite to where the controller points (flat), not opposite the view,
 so you go the way you point and push (dir.cpp: pointing 40 deg right, the hand slides
 back-left: you move forward-right); pointing nearly straight down falls back to the view.
+
+v0.8.14: mic overlay (micoverlay.cpp): a small topmost, no-activate layered window in the
+top-right corner while the controls are on (card 2: Mic overlay on/off, [VR] MicOverlay).
+Mic button mutes / unmutes Windows' default capture device (IAudioEndpointVolume
+SetMute; games' voice chat uses it); Ctrl+M (RegisterHotKey) does it from inside the
+game. Speaker + 8-bar meter from the endpoint's peak meter (IAudioMeterInformation,
+declared by hand: not in MinGW's headers), -40..0 dB, so it shows what the others hear;
+it only moves while something (the game) is using the mic. Grey with a slash when no
+mic is found. Checked in Wine (no audio device there: the "no mic" look only).

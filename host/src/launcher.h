@@ -23,6 +23,7 @@
 #include "quest.h"
 #include "scene.h"
 #include "vrcontrol.h"
+#include "micoverlay.h"
 
 class Launcher {
 public:
@@ -60,7 +61,7 @@ private:
         IdPlayAction, IdPlayStop, IdPlayBack,
         IdNavVr, IdVrDriver, IdVrToggle, IdVrLook, IdVrReach, IdVrAim, IdVrDrop,
         IdCamToggle, IdCamPick, IdCamGain, IdCamFlip, IdCamSharp, IdJoyRecenter, IdJoyAim, IdJoySettings, IdJoyKind,
-        IdQuickStart, IdRestart, IdUpdate, IdGorilla,
+        IdQuickStart, IdRestart, IdUpdate, IdGorilla, IdMicOverlay,
         IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
         IdApp = 1000,  // IdApp + index into apps_
@@ -229,6 +230,9 @@ private:
     bool gorillaRunning_ = false;
     ULONGLONG lastGorillaCheck_ = 0;
     void updateGorillaMode();
+    MicOverlay mic_;            // mic button + level, in the corner while you play
+    bool micOverlay_ = true;    // the setting
+    bool micShown_ = false;
     JoySettings joySet_;             // Joy-Cons: auto-centre, laser angle, invert
     bool vrHaveSteamVr_ = false, vrInstalled_ = false, vrOutdated_ = false, vrSteamRunning_ = false;
     int vrLook_ = 2, vrReach_ = 2;  // indexes into kVrSpeeds

@@ -40,9 +40,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.8.13";
+const wchar_t* kVersion = L"v0.8.14";
 // Lets Update read the version of a downloaded copy.
-__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.8.13";
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.8.14";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -838,6 +838,10 @@ void Launcher::onCommand(int id, bool rightButton) {
             quickStart();
         }
         break;
+    case IdMicOverlay:
+        micOverlay_ = !micOverlay_;
+        saveSettings();
+        break;
     case IdGorilla:
         gorillaSetting_ = (gorillaSetting_ + 1) % 3;
         updateGorillaMode();
@@ -1017,6 +1021,10 @@ void Launcher::tick() {
     if (!toast_.empty() && GetTickCount64() >= toastUntil_) toast_.clear();
     if (quickState_ && !quickBusy_) quickStep();
     if (GetTickCount64() - lastGorillaCheck_ >= 2000) updateGorillaMode();
+    if (const bool want = micOverlay_ && vr_.running(); want != micShown_) {
+        mic_.show(want);
+        micShown_ = want;
+    }
     if (page_ == PageVr) refreshVrStatus();
     // While waiting for a headset, look again every few seconds so plugging it in just works.
     if (page_ == PageImport && GetTickCount64() - lastDevicePoll_ >= 3000) {
@@ -1257,6 +1265,7 @@ void Launcher::loadSettings() {
         applyJoySettings();
     }
     joycons_.setKind(GetPrivateProfileIntW(L"JoyCon", L"Controller", 0, library::settingsFile().c_str()));
+    micOverlay_ = GetPrivateProfileIntW(L"VR", L"MicOverlay", 1, library::settingsFile().c_str()) != 0;
     gorillaSetting_ = std::clamp(int(GetPrivateProfileIntW(L"JoyCon", L"GorillaMode", 0, library::settingsFile().c_str())), 0, 2);
     vr_.setJoyCons(&joycons_);
     joycons_.start();  // looks for paired Joy-Cons every few seconds
@@ -1300,6 +1309,7 @@ void Launcher::saveSettings() {
         WritePrivateProfileStringW(L"JoyCon", L"InvertTwist", joySet_.invTwist ? L"1" : L"0", file.c_str());
     }
     WritePrivateProfileStringW(L"JoyCon", L"Aim", std::to_wstring(vr_.joyAim()).c_str(), library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"VR", L"MicOverlay", micOverlay_ ? L"1" : L"0", library::settingsFile().c_str());
     WritePrivateProfileStringW(L"JoyCon", L"GorillaMode", std::to_wstring(gorillaSetting_).c_str(),
                                library::settingsFile().c_str());
     WritePrivateProfileStringW(L"JoyCon", L"Controller", std::to_wstring(joycons_.kind()).c_str(),
@@ -1968,10 +1978,15 @@ void Launcher::drawVr(float x0, float w, float h) {
         controlText = L"On. Waiting for SteamVR to start...";
         controlAccent = 0xF4B942;
     }
-    D2D1_RECT_F c2 = card(y, 96, L"2.  Controls", controlText, controlAccent);
-    button(rect(c2.right - 196, c2.top + 28, c2.right - 24, c2.top + 66), vr_.running() ? L"Turn off" : L"Turn on",
+    D2D1_RECT_F c2 = card(y, 124, L"2.  Controls",
+                          controlText + L"\n\nMic overlay: a mic button and a level meter (how loud the others hear you) in "
+                                        L"the top-right corner while the controls are on. Click it or press Ctrl+M to mute.",
+                          controlAccent);
+    button(rect(c2.right - 196, c2.top + 22, c2.right - 24, c2.top + 58), vr_.running() ? L"Turn off" : L"Turn on",
            IdVrToggle, !vr_.running());
-    y += 108;
+    button(rect(c2.right - 196, c2.top + 68, c2.right - 24, c2.top + 104), micOverlay_ ? L"Mic overlay: on" : L"Mic overlay: off",
+           IdMicOverlay, false);
+    y += 136;
 
     // 3. The touchpad, live.
     const float padW = std::min(w, 640.0f), padH = padW * 0.42f;

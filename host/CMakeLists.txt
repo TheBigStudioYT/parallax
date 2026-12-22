@@ -8,6 +8,7 @@ add_executable(parallax-host WIN32
   src/launcher.cpp
   src/joydialog.cpp
     src/quickstart.cpp
+    src/micoverlay.cpp
   src/library.cpp
   src/quest.cpp
   src/proc.cpp
