@@ -80,6 +80,8 @@ zip).
   when you push, and launches are gentler.
 - **Mic overlay** (v0.8.14): a mic button and a level meter in the top-right corner while
   the controls are on. Click it or press Ctrl+M to mute / unmute your mic for voice chat.
+- **Joy-Cons + webcam** (v0.9.1): with both on, the Joy-Cons give fast swings and turning, and
+  the webcam keeps each hand where it really is. Works in dimmer rooms; hands no longer swap.
 - **Joy-Con swings** (v0.9.0): your hands move as far as the Joy-Cons feel your arms move,
   and turning a Joy-Con only turns the hand. Best with fast swings. **Record motion** saves
   36 s of your movement to Downloads, for tuning.

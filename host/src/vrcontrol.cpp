@@ -13,6 +13,12 @@ namespace {
 // Joy-Cons: measured swings come out a little short (tools/joycon_sim), and people swing less
 // far sitting at a desk than in a headset.
 constexpr float kSwingGain = 1.4f;
+// Joy-Cons + webcam.
+constexpr double kCameraDelay = 0.045;    // s from the real movement to the frame arriving
+constexpr float kPalm = 0.095f;           // m, wrist to middle knuckle
+constexpr float kLens = 1.2f;             // a webcam's focal length, in picture heights
+constexpr float kFixTime = 0.07f;         // s to follow the camera sideways and up / down...
+constexpr float kFixDepthTime = 0.14f;    // ... and forward / back
 
 
 constexpr USHORT kPageGeneric = 0x01, kPageDigitizer = 0x0D;
@@ -38,6 +44,33 @@ struct OneEuro {
         x += alpha(dt, minCutoff + beta * std::fabs(dx)) * (value - x);
         return x;
     }
+};
+
+// Sleep() on Windows rounds up to about 16 ms, and more so for a program behind a full-screen
+// game: hands updated that rarely look choppy at 90 frames a second. This timer keeps its time.
+class PreciseWait {
+public:
+    PreciseWait() {
+        // Don't slow this program down while the game is in front.
+        PROCESS_POWER_THROTTLING_STATE p{};
+        p.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+        p.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | 0x4 /* ignore timer resolution */;
+        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &p, sizeof(p));
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        timer_ = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* high resolution, Windows 10 1803+ */, TIMER_ALL_ACCESS);
+    }
+    ~PreciseWait() { if (timer_) CloseHandle(timer_); }
+    PreciseWait(const PreciseWait&) = delete;
+    PreciseWait& operator=(const PreciseWait&) = delete;
+    void ms(int n) const {
+        LARGE_INTEGER due;
+        due.QuadPart = -10000LL * n;
+        if (!timer_ || !SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE)) Sleep(DWORD(n));
+        else WaitForSingleObject(timer_, 50);
+    }
+
+private:
+    HANDLE timer_ = nullptr;
 };
 
 struct Quat { float w, x, y, z; };
@@ -274,16 +307,21 @@ void VrControl::loop() {
     // relative to the head. It's held briefly when the camera loses the hand.
     struct CamHand {
         ULONGLONG sampleTime = 0;  // the camera frame last used
+        double at = 0, tried = 0;  // the same, precisely; and the last one looked at
+        int rejected = 0;          // frames in a row that put the hand impossibly far away
+        float rawU = 0, rawV = 0, rawSize = 0;  // that frame, before smoothing
         OneEuro u, v, size;
         float ref = 0;             // usual apparent size, for depth
         float local[3] = {};       // target, relative to the head (body space, before looking up)
-        float prev[3] = {};        // the target before it, to glide between camera frames
+        float prev[3] = {};        // where the hand was when it came, to glide between camera frames
+        float shown[3] = {};       // where the hand is now
         float interval = 0.033f;   // time between the last two camera frames (s)
         bool glide = false;        // false right after (re)finding the hand: catch up instead
         float vel[3] = {};         // target speed (m/s), to carry a swing on through a missed frame
         float trigger = 0, grip = 0;
         bool light = false;        // following a PS4 light bar, not a seen hand
     } camState[2];
+    float camMiddle = 0.5f;  // where you sit in the picture (0..1), learnt slowly
     float jcYaw[2] = {0, 0};          // each Joy-Con's heading correction ("forward")
     bool jcCentered[2] = {false, false};
     uint32_t jcEpoch[2] = {0, 0};
@@ -301,6 +339,13 @@ void VrControl::loop() {
         float move[3] = {};              // from the resting pose (body space, metres)
         float plantY = 0;                // height when the trigger was pressed
         bool wall = false;               // pressed while reaching up: a wall, not the ground
+        // With the webcam on: the camera says where the hand really is, a moment late.
+        bool seen = false;               // the camera's reference below is set
+        float refU = 0, refV = 0, refSize = 0;  // the hand at rest, in the picture
+        double usedAt = 0;               // camera frame last used
+        float fix[3] = {};               // correction still to be made
+        struct Past { double at = 0; float move[3] = {}; } past[96];  // where the hand was lately
+        int pastNext = 0;
     } swing[2];
     ULONGLONG homeDownAt = 0;            // right Joy-Con's Home: tap = game menu, hold = recentre
     bool homeRecentred = false;
@@ -309,8 +354,9 @@ void VrControl::loop() {
     // them it keeps the screen saver, screen-off and sleep away itself.
     ULONGLONG lastActivity = 0, lastKeepAwake = 0;
 
+    const PreciseWait wait;
     while (running_) {
-        Sleep(4);
+        wait.ms(3);
         const ULONGLONG now = GetTickCount64();
         // (GetTickCount64 only moves every 16 ms: hands stepping at that rate look choppy.)
         const double nowTime = JoyCons::nowSeconds();
@@ -431,15 +477,32 @@ void VrControl::loop() {
                 // (hands holding controllers are hard to see); else the seen hand.
                 const bool useLight = lt[h].seen;
                 const ULONGLONG t = useLight ? lt[h].time : cam[h].time;
-                if ((useLight || cam[h].seen) && t != c.sampleTime) {
-                    const bool fresh = !c.sampleTime || t > c.sampleTime + 300 || useLight != c.light;  // (re)found
+                const double at = useLight ? lt[h].at : cam[h].at;
+                bool isNew = (useLight || cam[h].seen) && at != c.tried;
+                if (isNew) {
+                    c.tried = at;
+                    float u = 0, v = 0;
+                    if (useLight) u = lt[h].u, v = lt[h].v;
+                    else for (int k : {0, 5, 9, 13, 17}) u += cam[h].pts[k][0] / 5, v += cam[h].pts[k][1] / 5;
+                    // A spot no arm could reach since the last frame is a wrong guess (a face,
+                    // the other hand): ignore it, unless it keeps saying so.
+                    const float since = float(at - c.at);
+                    const float jump = std::hypot((u - c.rawU) * aspect, v - c.rawV);
+                    if (c.sampleTime && since < 0.3f && useLight == c.light && jump > 0.08f + 6.0f * since && ++c.rejected < 4) isNew = false;
+                    else c.rejected = 0, c.rawU = u, c.rawV = v;
+                }
+                if (isNew) {
+                    const bool fresh = !c.sampleTime || at > c.at + 0.3 || useLight != c.light;  // (re)found
                     if (useLight != c.light) c.ref = 0;  // a light's size isn't a palm's
                     c.light = useLight;
-                    const float sdt = fresh ? 0.033f : std::clamp(float(t - c.sampleTime) / 1000.0f, 0.01f, 0.2f);
-                    c.interval = sdt;
-                    std::memcpy(c.prev, c.local, sizeof(c.prev));
+                    const float sdt = fresh ? 0.033f : std::clamp(float(at - c.at), 0.01f, 0.2f);
+                    // Frames don't arrive evenly: glide over the usual time between them.
+                    c.interval = fresh ? sdt : c.interval + (std::min(sdt, 0.1f) - c.interval) * 0.2f;
+                    const float before[3] = {c.local[0], c.local[1], c.local[2]};
+                    std::memcpy(c.prev, c.shown, sizeof(c.prev));  // glide on from where the hand is now
                     c.glide = !fresh;
                     c.sampleTime = t;
+                    c.at = at;
                     float u = 0, v = 0, palm = 1;
                     if (useLight) {
                         u = lt[h].u, v = lt[h].v, palm = std::max(1e-3f, lt[h].size);
@@ -463,6 +526,7 @@ void VrControl::loop() {
                     const int palmPts[5] = {0, 5, 9, 13, 17};
                     for (int k : palmPts) u += pts[k][0] / 5, v += pts[k][1] / 5;
                     }
+                    c.rawSize = palm;
                     if (fresh) c.u.reset(), c.v.reset(), c.size.reset();
                     // Still hands: strong smoothing. Fast hands: almost none (beta).
                     u = c.u.filter(u, sdt, 0.8f, 6.0f);
@@ -487,14 +551,17 @@ void VrControl::loop() {
                         gy = ground - 0.04f;
                     }
                     // The camera faces you, so your right hand is on the left of its picture.
-                    c.local[0] = (0.5f - u) * aspect * 0.8f * g;
+                    c.local[0] = (camMiddle - u) * aspect * 0.8f * g;
                     c.local[1] = gy;
                     c.local[2] = gz;
-                    for (int i = 0; i < 3; ++i) c.vel[i] = c.glide ? (c.local[i] - c.prev[i]) / sdt : 0.0f;
+                    for (int i = 0; i < 3; ++i) c.vel[i] = c.glide ? (c.local[i] - before[i]) / sdt : 0.0f;
+                    if (fresh) std::memcpy(c.shown, c.local, sizeof(c.shown));
                 }
                 // A lost light bar gives the hand back to the controller's own arm quickly.
                 camHand[h] = c.sampleTime && now < c.sampleTime + (c.light ? 250 : 1500) && !(h == 1 && (aiming || clicking));
             }
+            if (camHand[0] && camHand[1])  // you may not sit in the middle of the picture
+                camMiddle += ((camState[0].rawU + camState[1].rawU) / 2 - camMiddle) * dt / 8.0f;
         } else {
             camState[0].sampleTime = camState[1].sampleTime = 0;
         }
@@ -641,13 +708,62 @@ void VrControl::loop() {
                     if (onGround && i == 2) m = std::max(m, 0.0f);  // never slides forward: that throws you back
                     w.move[i] += m;
                 }
-                if (!planted) {  // back to rest: slowly during a swing, sooner once it's over
+
+                // The webcam pulls the hand to where it really is. Its picture is a moment
+                // old, so it's compared with where the hand was then.
+                const CamHand& cam = camState[h];
+                const bool camSees = camHand[h] && nowTime - cam.at < 0.35;
+                if (camSees && cam.at != w.usedAt) {
+                    const float since = std::clamp(float(cam.at - w.usedAt), 0.0f, 0.1f);
+                    w.usedAt = cam.at;
+                    const Mocap* m = mocap_;
+                    const float aspect = m ? m->aspect() : 4.0f / 3.0f;
+                    const Swing::Past* then = nullptr;
+                    for (const auto& p : w.past)
+                        if (p.at > 0 && (!then || std::fabs(p.at - (cam.at - kCameraDelay)) < std::fabs(then->at - (cam.at - kCameraDelay))))
+                            then = &p;
+                    if (!w.seen && then) {  // where it is now counts as where the hand is now
+                        w.seen = true;
+                        w.refU = cam.rawU, w.refV = cam.rawV, w.refSize = cam.rawSize;
+                    } else if (w.seen && then) {
+                        // Real sizes, from the palm: about 9.5 cm from wrist to middle knuckle.
+                        // A hand further away looks nearer the middle: undo that as well.
+                        const float gain = kSwingGain * scale;
+                        const float refZ = std::clamp(kLens * kPalm / w.refSize, 0.3f, 2.5f);
+                        const float z = std::clamp(refZ + then->move[2] / gain, 0.5f * refZ, 2.0f * refZ);
+                        auto across = [&](float p, float middle, float depth) { return (middle - p) * depth / kLens; };
+                        const float at[3] = {
+                            (across(cam.rawU, camMiddle, z) - across(w.refU, camMiddle, refZ)) * aspect * gain,
+                            (across(cam.rawV, 0.5f, z) - across(w.refV, 0.5f, refZ)) * gain,
+                            std::clamp(kLens * kPalm / cam.rawSize - refZ, -0.5f, 0.5f) * gain};
+                        for (int i = 0; i < 3; ++i) w.fix[i] = at[i] - then->move[i];
+                        // Your resting place drifts as you shift about: follow it slowly.
+                        const float follow = since / 20.0f;
+                        w.refU += (cam.rawU - w.refU) * follow;
+                        w.refV += (cam.rawV - w.refV) * follow;
+                        w.refSize += (cam.rawSize - w.refSize) * follow;
+                    }
+                }
+                if (!camSees) w.fix[0] = w.fix[1] = w.fix[2] = 0;
+                for (int i = 0; i < 3; ++i) {
+                    // Depth, from the hand's size, is the camera's weak side: trust it less.
+                    float m = w.fix[i] * (1 - std::exp(-dt / (i == 2 ? kFixDepthTime : kFixTime)));
+                    w.fix[i] -= m;
+                    if (onGround) m = i == 2 ? std::max(m, 0.0f) : 0.0f;
+                    w.move[i] += m;
+                    for (auto& p : w.past) p.move[i] += m;
+                }
+
+                if (!planted && !camSees) {  // back to rest: slowly during a swing, sooner once it's over
                     const float home = std::exp(-dt / (speed > 0.3f ? 2.5f : 0.7f));
                     for (float& m : w.move) m *= home;
                 }
                 const float reached = std::hypot(w.move[0], w.move[1], w.move[2]), armLength = 0.75f * scale;
                 if (reached > armLength)
                     for (float& m : w.move) m *= armLength / reached;
+                w.past[w.pastNext].at = nowTime;
+                std::memcpy(w.past[w.pastNext].move, w.move, sizeof(w.move));
+                w.pastNext = (w.pastNext + 1) % 96;
 
                 float y = std::max(restY + w.move[1], hover);
                 float forward = 0.10f - w.move[2];
@@ -660,7 +776,8 @@ void VrControl::loop() {
                     y = ground - 0.015f + (rise < 0 ? std::max(rise * 0.5f, -0.3f) : std::max(rise - 0.12f, 0.0f));
                 }
                 float target[3];
-                toWorld((h == 0 ? -0.22f : 0.22f) * scale + w.move[0], 0, -forward, target);
+                const float side = (h == 0 ? -0.22f : 0.22f) * scale + w.move[0];
+                toWorld(h == 0 ? std::min(side, -0.05f) : std::max(side, 0.05f), 0, -forward, target);
                 target[1] = y;
                 if (gtPressed[h] != pressing) gtReleased[h] = now;
                 gtPressed[h] = pressing;
@@ -737,13 +854,14 @@ void VrControl::loop() {
                 // Glide from the previous camera frame's spot to the latest one over the
                 // time between frames: smooth, steady hand speed (the game turns hand speed
                 // into launches) for about one camera frame of delay.
-                const CamHand& c = camState[h];
-                const float f = std::clamp(float(now - c.sampleTime) / 1000.0f / c.interval, 0.0f, 1.0f);
+                CamHand& c = camState[h];
+                const float age = float(nowTime - c.at);
+                const float f = std::clamp(age / c.interval, 0.0f, 1.0f);
                 float l[3];
                 for (int i = 0; i < 3; ++i) l[i] = c.glide ? c.prev[i] + (c.local[i] - c.prev[i]) * f : c.local[i];
                 // A late or missing frame (fast hands blur and get lost): let the swing
                 // coast on, slowing to a stop within 0.08 s and 15 cm, on top of the ground.
-                const float late = float(now - c.sampleTime) / 1000.0f - c.interval;
+                const float late = age - c.interval;
                 if (c.glide && late > 0) {
                     const float e = std::min(late, 0.08f);
                     const float speed = std::sqrt(c.vel[0] * c.vel[0] + c.vel[1] * c.vel[1] + c.vel[2] * c.vel[2]);
@@ -753,6 +871,8 @@ void VrControl::loop() {
                     const float floor = -handDrop_ - 0.04f;
                     if (l[1] < floor) l[2] += floor - l[1], l[1] = floor;
                 }
+                std::memcpy(c.shown, l, sizeof(l));
+                l[0] = h == 0 ? std::min(l[0], -0.05f) : std::max(l[0], 0.05f);  // arms never cross
                 // Looking up tilts it too, so hands land on walls in front of you.
                 float local[3] = {l[0], headHeight + l[1] * ct - l[2] * st, l[1] * st + l[2] * ct};
                 float target[3];
@@ -767,7 +887,7 @@ void VrControl::loop() {
                     if (!pressing) target[1] = std::max(target[1], ground + 0.08f);
                 }
                 // Right after the hand is (re)found it catches up quickly instead of jumping.
-                const float k = std::min(1.0f, (c.glide ? 60.0f : 20.0f) * dt);
+                const float k = std::min(1.0f, (c.glide ? 35.0f : 20.0f) * dt);
                 for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * k;
                 resting[h] = false;
                 continue;
@@ -862,8 +982,8 @@ void VrControl::loop() {
         if (keys[VK_RETURN]) R.buttons |= vrlink::kMenu;
         if (clicking) R.buttons |= vrlink::kTrigger;
         for (int h = 0; h < 2; ++h) {
-            s.hands[h].trigger = mocapTrigger[h];
-            s.hands[h].grip = mocapGrip[h];
+            s.hands[h].trigger = jcHand[h] ? 0.0f : mocapTrigger[h];  // round a controller every hand looks like a fist
+            s.hands[h].grip = jcHand[h] ? 0.0f : mocapGrip[h];
             if (!jcHand[h]) continue;
             // Joy-Con buttons. Left: ZL trigger, L grip, D-pad left = X, up = Y, - menu
             // (opens SteamVR's menu). Right: ZR trigger, R grip, A, B, + menu. Sticks too.

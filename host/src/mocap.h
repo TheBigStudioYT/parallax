@@ -20,6 +20,8 @@ public:
     struct Hand {
         bool seen = false;
         ULONGLONG time = 0;  // GetTickCount64() of the frame it was found in
+        double at = 0;       // when that frame arrived (JoyCons::nowSeconds(): GetTickCount64
+                             // moves in 16 ms steps, too coarse to glide between frames)
         // 21 joints (MediaPipe order: 0 wrist, 4 thumb tip, 8 index tip, ...). x and y
         // are 0..1 across the camera image (not mirrored); z is relative depth in the
         // same units as x.
@@ -30,6 +32,7 @@ public:
     struct Light {
         bool seen = false;
         ULONGLONG time = 0;
+        double at = 0;
         float u = 0, v = 0;  // centre, 0..1 across the image (not mirrored)
         float size = 0;      // sqrt of its area, in units of the image height
     };
@@ -62,6 +65,7 @@ private:
     struct Frame {
         int w = 0, h = 0;
         std::vector<uint8_t> rgb;  // top-down
+        double at = 0;             // when it arrived (seconds)
     };
     struct Track {
         float cx, cy, size, rot;  // the hand's crop in camera pixels
@@ -71,13 +75,16 @@ private:
         bool fresh = true;           // just found by the palm detector
         float px = 0, py = 0;        // palm centre last frame (camera pixels)
         float vx = 0, vy = 0;        // its movement per frame, to predict the next crop
+        int side = -1;               // whose hand: 0 left, 1 right, -1 not decided yet
     };
 
     void run(int camera);
     bool loadModels(std::wstring& error);
     void unloadModels();
-    void process(const Frame& f);
+    void process(const Frame& camera);
+    const Frame& brighten(const Frame& f);  // f itself if it is bright enough
     void findLights(const Frame& f);
+    void assignSides(const Frame& f);
     void setStatus(const std::wstring& s);
 
     std::atomic<bool> running_{false};
@@ -95,7 +102,11 @@ private:
 
     // Worker-thread only.
     std::vector<Track> tracks_;
+    Frame bright_;
     int frameNo_ = 0;
+    struct LastSeen { double at = -100; float x = 0, y = 0; } lastSeen_[2];  // per side (camera pixels)
+    float doubt_ = 0;       // seconds the hands have looked swapped
+    double lastFrame_ = 0;
     struct Ort;
     Ort* ort_ = nullptr;
 };

@@ -42,9 +42,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.9.0";
+const wchar_t* kVersion = L"v0.9.1";
 // Lets Update read the version of a downloaded copy.
-__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.9.0";
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.9.1";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -2227,7 +2227,7 @@ void Launcher::drawVr(float x0, float w, float h) {
                    L"move as far as yours do, turning only turns them, and they rest at your sides. ZL/ZR trigger, "
                    L"L/R grip, left stick moves, right stick turns and looks, Home = game menu (hold: recentre), "
                    L"Capture recentres, SR/SL laser up/down, left D-pad down/right: arms lower/higher. Gorilla Tag "
-                   L"mode: hold ZR/ZL and pull back to push off. Record motion: 36 s, so the tracking can be tuned to you.",
+                   L"mode: hold ZR/ZL and pull back to push off. Webcam on (card 4): it keeps your hands where they really are, so keep both in view.",
              rect(c5.left + 26, c5.top + 100, c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
         button(rect(c5.right - 196, c5.top + 56, c5.right - 24, c5.top + 92), L"Recenter", IdJoyRecenter, false);
         wchar_t jaim[64];

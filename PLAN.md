@@ -528,3 +528,21 @@ button). Step 5 waits for a real recording; everything so far is simulated.
 - Hands of every controller now update every ~5 ms (were 16 ms: GetTickCount64).
 - Recording file: header line, steps_ms line, then one report a line in hex: u32 LE
   microseconds, u8 side, 49 bytes.
+
+### v0.9.1: Joy-Cons and webcam together
+Webcam-only play was reported as tangled and jerky. Found and fixed:
+- Dark pictures: the palm finder saw hands in 2-5% of dim test frames, now 82-88% (a hand is
+  off screen for about 12%). Dark frames are stretched and averaged, and shrinking averages
+  pixels instead of skipping them.
+- Which hand is whose was asked of the picture every frame; a hand lost and found again came
+  back as the other one. Now it's decided once and kept (assignSides). Impossible jumps are
+  ignored, and the arms can't cross.
+- Timing: GetTickCount64 (16 ms steps) timed the camera frames, and Sleep(4) is really about
+  16 ms on Windows (Wine hid this, so v0.9.0's "every 5 ms" was wrong there). Now a
+  high-resolution timer. Not measured on real Windows yet.
+- Joy-Cons + webcam: the measured swing moves the hand, the webcam pulls it to its real place,
+  compared with where the hand was 45 ms earlier. Sizes come from the palm (9.5 cm).
+- Simulated typical error, sideways / up / forward: slow pushes 3 / 2 / 8 cm (Joy-Con alone 10 /
+  3 / 17), fast strokes 4 / 3 / 6, twisting 1 / 2 / 1. Game rules, both Joy-Cons, 19 s: 59 m,
+  10 degrees off the pushed direction, never backward, arms never crossed.
+Tests: gen_fists.py + slot_test.cpp (tracker), cam_test.cpp (webcam and Joy-Cons), see.cpp.

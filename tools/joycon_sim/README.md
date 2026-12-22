@@ -23,3 +23,7 @@ tracking in PLAN.md). `nomove.cpp`: Joy-Cons give buttons and sticks but no moti
 Joy-Con swings (v0.9.0): `gen_swing.py` makes sessions where the arm moves and the wrist
 turns separately; `swing_test.cpp` compares each stroke with the truth; `vc_swing.cpp` plays
 them through `VrControl` and a copy of the game's movement rules in real time.
+
+Webcam (v0.9.1): `gen_fists.py` makes videos of two moving fists for `slot_test.cpp` (are the
+hands found, and never mixed up?) and `see.cpp`; `cam_test.cpp` feeds a pretend webcam and
+Joy-Cons through `VrControl`, also playing by the game's rules (`gtag_rules.h`).

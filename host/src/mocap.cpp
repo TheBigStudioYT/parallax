@@ -1,4 +1,5 @@
 #include "mocap.h"
+#include "joycon.h"
 
 #include <mfapi.h>
 #include <mfidl.h>
@@ -45,27 +46,31 @@ float normAngle(float a) { return a - 2 * kPi * std::floor((a + kPi) / (2 * kPi)
 
 // Bilinear sample of a rotated square (centre cx,cy, side `size`, turned by `rot`) of an
 // RGB image into an out x out x 3 float image with values 0..1. Outside the image is black.
+// Shrinking averages all the pixels it covers (skipping them kept a dark picture's noise).
 void sampleCrop(const uint8_t* rgb, int w, int h, float cx, float cy, float size, float rot, int out, float* dst) {
     const float c = std::cos(rot), s = std::sin(rot);
-    for (int j = 0; j < out; ++j) {
-        const float ly = ((j + 0.5f) / out - 0.5f) * size;
+    const int n = std::clamp(int(size / out + 0.5f), 1, 4);  // n x n samples a pixel
+    const float weight = 1.0f / (255.0f * n * n);
+    for (int j = 0; j < out; ++j)
         for (int i = 0; i < out; ++i) {
-            const float lx = ((i + 0.5f) / out - 0.5f) * size;
-            const float x = cx + lx * c - ly * s - 0.5f, y = cy + lx * s + ly * c - 0.5f;
-            const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
-            const float fx = x - x0, fy = y - y0;
             float acc[3] = {0, 0, 0};
-            const float wts[4] = {(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy};
-            const int xs[4] = {x0, x0 + 1, x0, x0 + 1}, ys[4] = {y0, y0, y0 + 1, y0 + 1};
-            for (int k = 0; k < 4; ++k) {
-                if (xs[k] < 0 || xs[k] >= w || ys[k] < 0 || ys[k] >= h) continue;
-                const uint8_t* p = rgb + (size_t(ys[k]) * w + xs[k]) * 3;
-                for (int ch = 0; ch < 3; ++ch) acc[ch] += wts[k] * p[ch];
+            for (int sub = 0; sub < n * n; ++sub) {
+                const float lx = ((i + (sub % n + 0.5f) / n) / out - 0.5f) * size;
+                const float ly = ((j + (sub / n + 0.5f) / n) / out - 0.5f) * size;
+                const float x = cx + lx * c - ly * s - 0.5f, y = cy + lx * s + ly * c - 0.5f;
+                const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
+                const float fx = x - x0, fy = y - y0;
+                const float wts[4] = {(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy};
+                const int xs[4] = {x0, x0 + 1, x0, x0 + 1}, ys[4] = {y0, y0, y0 + 1, y0 + 1};
+                for (int k = 0; k < 4; ++k) {
+                    if (xs[k] < 0 || xs[k] >= w || ys[k] < 0 || ys[k] >= h) continue;
+                    const uint8_t* p = rgb + (size_t(ys[k]) * w + xs[k]) * 3;
+                    for (int ch = 0; ch < 3; ++ch) acc[ch] += wts[k] * p[ch];
+                }
             }
             float* d = dst + (size_t(j) * out + i) * 3;
-            for (int ch = 0; ch < 3; ++ch) d[ch] = acc[ch] * (1.0f / 255.0f);
+            for (int ch = 0; ch < 3; ++ch) d[ch] = acc[ch] * weight;
         }
-    }
 }
 
 // The palm detector's 2016 anchors (MediaPipe SSD settings for the 192x192 model).
@@ -253,6 +258,7 @@ void Mocap::findLights(const Frame& f) {
         if (n < 4) continue;
         found[k].seen = true;
         found[k].time = now;
+        found[k].at = f.at;
         found[k].u = float(sx / n) / W;
         found[k].v = float(sy / n) / H;
         found[k].size = float(std::sqrt(n * 4.0)) / H;
@@ -269,8 +275,36 @@ void Mocap::lights(Light out[2]) {
     out[1] = lights_[1];
 }
 
-void Mocap::process(const Frame& f) {
-    findLights(f);
+// The hand models hardly see anything in a dark picture (a dim room, or sharp mode's short
+// exposure): stretch it so its brightest parts are bright, and average the noise that brings out.
+const Mocap::Frame& Mocap::brighten(const Frame& f) {
+    int counts[256] = {}, n = 0;
+    for (size_t i = 0; i + 2 < f.rgb.size(); i += 3 * 7, ++n) ++counts[std::max(f.rgb[i], std::max(f.rgb[i + 1], f.rgb[i + 2]))];
+    int top = 255;  // brighter than 95% of the picture (a lamp or window doesn't count)
+    for (int above = 0; top > 1 && (above += counts[top]) < n / 20;) --top;
+    const float gain = std::min(6.0f, 225.0f / float(top));
+    if (gain < 1.2f) return f;
+    bright_.w = f.w, bright_.h = f.h, bright_.at = f.at;
+    bright_.rgb.resize(f.rgb.size());
+    const int stride = f.w * 3;
+    const bool smooth = gain > 1.8f;
+    uint8_t out[256 * 4];  // by the sum of four pixels
+    for (int i = 0; i < 256 * 4; ++i) out[i] = uint8_t(std::min(255.0f, float(i) / 4 * gain));
+    for (int y = 0; y < f.h; ++y) {
+        const uint8_t* a = &f.rgb[size_t(y) * stride];
+        const uint8_t* b = y + 1 < f.h ? a + stride : a;
+        uint8_t* d = &bright_.rgb[size_t(y) * stride];
+        for (int x = 0; x < stride; ++x) {
+            const int r = x + 3 < stride ? x + 3 : x;
+            d[x] = out[smooth ? a[x] + a[r] + b[x] + b[r] : a[x] * 4];
+        }
+    }
+    return bright_;
+}
+
+void Mocap::process(const Frame& camera) {
+    findLights(camera);
+    const Frame& f = brighten(camera);
     Ort& o = *ort_;
     const int W = f.w, H = f.h;
     ++frameNo_;
@@ -388,24 +422,14 @@ void Mocap::process(const Frame& f) {
     }
     refine(newTracks, tracks_);
 
-
-    // Hand them out: each to the side its shape says, or by position if both look alike
-    // (the camera faces you, so your right hand is on the left of its image).
-    int slot[2] = {-1, -1};
-    if (tracks_.size() == 1) {
-        slot[0] = tracks_[0].right > 0.5f ? 1 : 0;
-    } else if (tracks_.size() == 2) {
-        const bool r0 = tracks_[0].right > 0.5f, r1 = tracks_[1].right > 0.5f;
-        if (r0 != r1) slot[0] = r0 ? 1 : 0;
-        else slot[0] = tracks_[0].pts[0][0] < tracks_[1].pts[0][0] ? 1 : 0;
-        slot[1] = 1 - slot[0];
-    }
+    assignSides(f);
     const ULONGLONG now = GetTickCount64();
     std::lock_guard<std::mutex> lock(mutex_);
     for (size_t i = 0; i < tracks_.size(); ++i) {
-        Hand& h = hands_[slot[i]];
+        Hand& h = hands_[tracks_[i].side];
         h.seen = true;
         h.time = now;
+        h.at = f.at;
         for (int k = 0; k < 21; ++k) {
             h.pts[k][0] = tracks_[i].pts[k][0] / W;
             h.pts[k][1] = tracks_[i].pts[k][1] / H;
@@ -414,6 +438,50 @@ void Mocap::process(const Frame& f) {
     }
     for (int s = 0; s < 2; ++s)
         if (hands_[s].seen && now - hands_[s].time > 300) hands_[s].seen = false;
+}
+
+// Decides which hand is whose, once, when a hand is found; after that it keeps its side. (A
+// fist round a controller looks much the same left or right, so asking the picture again
+// every frame made the two hands swap places.) Only if the hands look swapped for most of a
+// second does it change its mind.
+void Mocap::assignSides(const Frame& f) {
+    const float dt = std::clamp(float(f.at - lastFrame_), 0.0f, 0.1f);
+    lastFrame_ = f.at;
+    // How much a track looks like the right hand, -1.5..1.5: its shape, and its place (the
+    // camera faces you, so your right hand is on the left of its picture).
+    auto shape = [](const Track& t) { return 2.0f * t.right - 1.0f; };
+    auto place = [&](const Track& t) { return std::clamp(1.0f - 2.0f * t.px / f.w, -1.0f, 1.0f); };
+
+    if (tracks_.size() == 2) {
+        Track &a = tracks_[0], &b = tracks_[1];
+        // Which of the two is further to your right; two hands next to each other say little.
+        const float order = std::clamp((b.px - a.px) / (0.25f * f.w), -1.0f, 1.0f);
+        const float aRight = order + 0.35f * (shape(a) - shape(b));
+        if (a.side < 0 && b.side < 0) a.side = aRight > 0 ? 1 : 0, b.side = 1 - a.side;
+        else if (a.side < 0) a.side = 1 - b.side;
+        else if (b.side < 0 || a.side == b.side) b.side = 1 - a.side;
+        const bool swapped = (a.side == 1 ? aRight : -aRight) < -0.4f;
+        doubt_ = swapped ? doubt_ + dt : std::max(0.0f, doubt_ - 2 * dt);
+        if (doubt_ > 0.7f) std::swap(a.side, b.side), doubt_ = 0;
+    } else if (tracks_.size() == 1) {
+        Track& t = tracks_[0];
+        const float right = 0.6f * shape(t) + place(t);
+        if (t.side < 0) {
+            // Back after a blurred moment: whichever hand was last seen near here.
+            const float near_ = 0.3f * f.h;
+            float d[2];
+            for (int s = 0; s < 2; ++s)
+                d[s] = f.at - lastSeen_[s].at < 1.0 ? std::hypot(t.px - lastSeen_[s].x, t.py - lastSeen_[s].y) : 1e9f;
+            const int closer = d[1] < d[0] ? 1 : 0;
+            t.side = d[closer] < near_ && d[closer] < 0.6f * d[1 - closer] ? closer : right > 0 ? 1 : 0;
+        }
+        const bool wrong = (t.side == 1 ? right : -right) < -0.7f;
+        doubt_ = wrong ? doubt_ + dt : std::max(0.0f, doubt_ - 2 * dt);
+        if (doubt_ > 0.7f) t.side = 1 - t.side, doubt_ = 0;
+    } else {
+        doubt_ = 0;
+    }
+    for (const Track& t : tracks_) lastSeen_[t.side] = {f.at, t.px, t.py};
 }
 
 // --- the camera ----------------------------------------------------------------------
@@ -622,6 +690,7 @@ void Mocap::run(int camera) {
         }
         if (!sample) continue;
         failures = 0;
+        frame.at = JoyCons::nowSeconds();
 
         IMFMediaBuffer* buf = nullptr;
         if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buf))) {
