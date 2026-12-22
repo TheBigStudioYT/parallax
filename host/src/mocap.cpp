@@ -213,7 +213,64 @@ void Mocap::unloadModels() {
 
 // --- hand tracking -------------------------------------------------------------------
 
+// PS4 light bars: bright, strongly coloured spots, green (left) and magenta (right),
+// colours that skin, walls and clothes rarely have that bright. Count matching pixels
+// (every 2nd) in a coarse grid, take the busiest cell, and the centre of the matching
+// pixels around it.
+void Mocap::findLights(const Frame& f) {
+    const int W = f.w, H = f.h;
+    constexpr int kCell = 16;
+    const int gw = (W + kCell - 1) / kCell, gh = (H + kCell - 1) / kCell;
+    std::vector<uint16_t> grid[2];
+    grid[0].assign(size_t(gw) * gh, 0);
+    grid[1].assign(size_t(gw) * gh, 0);
+    auto kind = [](const uint8_t* p) -> int {
+        const int r = p[0], g = p[1], b = p[2];
+        const int mx = std::max(r, std::max(g, b)), mn = std::min(r, std::min(g, b));
+        // Lit: bright (plants, clothes and posters are far dimmer than a light bar).
+        if (mx < 165 || (mx - mn) * 100 < mx * 40) return -1;
+        if (g == mx && g - std::max(r, b) > 70 && r < g * 3 / 4) return 0;              // green
+        if (g == mn && r > 150 && b > 120 && r - g > 70 && b - g > 70 && std::abs(r - b) < 110) return 1;  // magenta
+        return -1;
+    };
+    for (int y = 0; y < H; y += 2)
+        for (int x = 0; x < W; x += 2) {
+            const int k = kind(&f.rgb[(size_t(y) * W + x) * 3]);
+            if (k >= 0) ++grid[k][size_t(y / kCell) * gw + x / kCell];
+        }
+    const ULONGLONG now = GetTickCount64();
+    Light found[2];
+    for (int k = 0; k < 2; ++k) {
+        size_t best = 0;
+        for (size_t i = 1; i < grid[k].size(); ++i)
+            if (grid[k][i] > grid[k][best]) best = i;
+        if (grid[k][best] < 4) continue;  // nothing (at least ~16 pixels)
+        const int bx = int(best % gw), by = int(best / gw);
+        double sx = 0, sy = 0, n = 0;
+        for (int y = std::max(0, (by - 3) * kCell); y < std::min(H, (by + 4) * kCell); y += 2)
+            for (int x = std::max(0, (bx - 3) * kCell); x < std::min(W, (bx + 4) * kCell); x += 2)
+                if (kind(&f.rgb[(size_t(y) * W + x) * 3]) == k) sx += x, sy += y, n += 1;
+        if (n < 4) continue;
+        found[k].seen = true;
+        found[k].time = now;
+        found[k].u = float(sx / n) / W;
+        found[k].v = float(sy / n) / H;
+        found[k].size = float(std::sqrt(n * 4.0)) / H;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (int k = 0; k < 2; ++k)
+        if (found[k].seen) lights_[k] = found[k];
+        else if (now - lights_[k].time > 200) lights_[k].seen = false;
+}
+
+void Mocap::lights(Light out[2]) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    out[0] = lights_[0];
+    out[1] = lights_[1];
+}
+
 void Mocap::process(const Frame& f) {
+    findLights(f);
     Ort& o = *ort_;
     const int W = f.w, H = f.h;
     ++frameNo_;
@@ -399,6 +456,7 @@ bool Mocap::start(int camera) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         hands_[0] = hands_[1] = Hand();
+        lights_[0] = lights_[1] = Light();
         preview_.clear();
     }
     tracks_.clear();

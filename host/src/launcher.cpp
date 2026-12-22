@@ -40,9 +40,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.8.16";
+const wchar_t* kVersion = L"v0.8.17";
 // Lets Update read the version of a downloaded copy.
-__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.8.16";
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.8.17";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -2144,13 +2144,13 @@ void Launcher::drawVr(float x0, float w, float h) {
                 return std::wstring(name) + L": not sending, reconnecting\u2026";
             return std::wstring(name) + L": connected, battery " + std::to_wstring(st.battery * 25) + L"%";
         };
-        text(ps4 ? line(L"Left hand (teal light)", L) + L"\n" + line(L"Right hand (coral light)", R)
+        text(ps4 ? line(L"Left hand (green light)", L) + L"\n" + line(L"Right hand (magenta light)", R)
                  : line(L"Left Joy-Con", L) + L"\n" + line(L"Right Joy-Con", R),
              rect(c5.left + 26, c5.top + 54, c5.right - 220, c5.top + 98), fSmallWrap_, any ? kInk : kMuted);
         text(ps4 ? L"Plug them in by USB, or pair: hold Share + PS until the light flashes, then Windows Settings > "
                    L"Bluetooth > Add device. Close DS4Windows, and turn off Steam's PlayStation controller support "
-                   L"(Steam > Settings > Controller) if they don't show up. Hold each flat like a remote, light bar "
-                   L"toward you: the laser comes out of the front (L2/R2) edge. R2/L2 trigger, R1/L1 grip, Cross and "
+                   L"(Steam > Settings > Controller) if they don't show up. Hold each like a remote, light bar "
+                   L"facing the screen. Webcam hands on: the camera follows the lights, so moving a pad moves its hand. R2/L2 trigger, R1/L1 grip, Cross and "
                    L"Triangle buttons, Options = game menu (either side), right stick turns and looks, touchpad click recentres, Share "
                    L"swaps hands, Circle/Square tilt the laser, D-pad down/up lowers/raises the arms. Gorilla Tag mode: R2/L2 grab, and a hand only touches the "
                    L"ground while you hold its trigger."

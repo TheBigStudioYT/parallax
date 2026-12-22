@@ -470,3 +470,16 @@ back, behind you past centre. While down it never moves forward (that threw you
 backward), and on letting go it lifts first (120 ms) then swings forward. row.cpp copies
 the locomotion rules: 5 strokes 15.7 m, pointing 40 deg right goes 36 deg right, no
 backward speed, upward at most 0.18 m/s.
+
+v0.8.17: "the controller's rotation should only turn the hand; the location should come from
+the tracker". Controller + webcam: the camera places the hand, the controller turns it and
+gives the buttons. PS4 light bars are tracked by the webcam (Mocap::findLights: bright,
+saturated green / magenta pixels on a 16 px grid, busiest cell, centroid around it; sizes
+stand in for palm size, so the same depth / ground mapping as webcam hands). The light
+colours changed from teal / coral to green / magenta (skin and rooms are close to coral).
+lights.cpp: 20 synthetic pictures with skin, an orange shirt and a dull plant, both lights
+found within 1 px, none found when no controller is in view. A light bar takes priority
+over a seen hand for that side; lost for 250 ms, the controller's own arm (v0.8.16) takes
+over. Joy-Cons with webcam hands get the seen hand's position the same way. In Gorilla Tag
+mode the camera-placed hand stays 8 cm above the ground unless its trigger is held.
+lt2.cpp checks it end to end.

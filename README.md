@@ -80,6 +80,8 @@ zip).
   when you push, and launches are gentler.
 - **Mic overlay** (v0.8.14): a mic button and a level meter in the top-right corner while
   the controls are on. Click it or press Ctrl+M to mute / unmute your mic for voice chat.
+- **Controllers + webcam** (v0.8.17): turn on Webcam hands too and the camera places each
+  hand (it follows a PS4's light bar, or your seen hand), while the controller turns it.
 - **Gorilla Tag arms** (v0.8.16): controller centred = hands at your sides. Tip it forward
   to reach to the ground, hold the trigger and tip it back to pull yourself forward.
 - **Game menu** (v0.8.15): PS4 Options (either controller) or a tap of the right Joy-Con's

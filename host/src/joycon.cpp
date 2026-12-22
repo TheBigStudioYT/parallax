@@ -514,9 +514,10 @@ void JoyCons::ps4Loop(Device* d) {
             setPs4Calibration(d->side, f.data(), f.size(), d->bluetooth || d->dongle);  // (SDL: the adapter uses the Bluetooth order)
     };
     auto sendLight = [&] {
-        // Left hand teal, right coral (the colours on the launcher's camera view).
+        // Left hand green, right magenta: colours the webcam can follow (they stand out
+        // from skin and rooms), so the camera can track where each controller is.
         const bool left = d->side == 0;
-        const uint8_t r = left ? 0 : 255, g = left ? 180 : 70, bl = left ? 160 : 40;
+        const uint8_t r = left ? 0 : 255, g = left ? 255 : 0, bl = left ? 40 : 200;
         std::vector<uint8_t> o;
         if (d->bluetooth) {
             o.assign(78, 0);

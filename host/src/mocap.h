@@ -26,6 +26,14 @@ public:
         float pts[21][3] = {};
     };
 
+    // A PS4 controller's light bar seen by the camera: left green, right magenta.
+    struct Light {
+        bool seen = false;
+        ULONGLONG time = 0;
+        float u = 0, v = 0;  // centre, 0..1 across the image (not mirrored)
+        float size = 0;      // sqrt of its area, in units of the image height
+    };
+
     ~Mocap() { stop(); }
 
     static std::vector<std::wstring> cameras();
@@ -36,6 +44,7 @@ public:
 
     // Index 0 = your left hand, 1 = your right hand.
     void hands(Hand out[2]);
+    void lights(Light out[2]);
     float aspect() const { return aspect_; }  // camera width / height
     float fps() const { return fps_; }
     // Some webcams send a mirrored picture, which swaps your hands. Flip turns it back
@@ -68,6 +77,7 @@ private:
     bool loadModels(std::wstring& error);
     void unloadModels();
     void process(const Frame& f);
+    void findLights(const Frame& f);
     void setStatus(const std::wstring& s);
 
     std::atomic<bool> running_{false};
@@ -75,6 +85,7 @@ private:
 
     std::mutex mutex_;  // guards the fields below
     Hand hands_[2];
+    Light lights_[2];
     std::wstring status_;
     std::vector<uint8_t> preview_;
     int previewW_ = 0, previewH_ = 0;

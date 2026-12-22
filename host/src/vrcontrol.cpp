@@ -278,6 +278,7 @@ void VrControl::loop() {
         bool glide = false;        // false right after (re)finding the hand: catch up instead
         float vel[3] = {};         // target speed (m/s), to carry a swing on through a missed frame
         float trigger = 0, grip = 0;
+        bool light = false;        // following a PS4 light bar, not a seen hand
     } camState[2];
     float jcYaw[2] = {0, 0};          // each Joy-Con's heading correction ("forward")
     bool jcCentered[2] = {false, false};
@@ -408,16 +409,29 @@ void VrControl::loop() {
         if (Mocap* m = mocap_; m && m->running()) {
             Mocap::Hand cam[2];
             m->hands(cam);
+            Mocap::Light lt[2];
+            m->lights(lt);
             const float aspect = m->aspect();
             for (int h = 0; h < 2; ++h) {
                 CamHand& c = camState[h];
-                if (cam[h].seen && cam[h].time != c.sampleTime) {
-                    const bool fresh = !c.sampleTime || cam[h].time > c.sampleTime + 300;  // (re)found
-                    const float sdt = fresh ? 0.033f : std::clamp(float(cam[h].time - c.sampleTime) / 1000.0f, 0.01f, 0.2f);
+                // A PS4 controller's light bar, when the camera sees it, places that hand
+                // (hands holding controllers are hard to see); else the seen hand.
+                const bool useLight = lt[h].seen;
+                const ULONGLONG t = useLight ? lt[h].time : cam[h].time;
+                if ((useLight || cam[h].seen) && t != c.sampleTime) {
+                    const bool fresh = !c.sampleTime || t > c.sampleTime + 300 || useLight != c.light;  // (re)found
+                    if (useLight != c.light) c.ref = 0;  // a light's size isn't a palm's
+                    c.light = useLight;
+                    const float sdt = fresh ? 0.033f : std::clamp(float(t - c.sampleTime) / 1000.0f, 0.01f, 0.2f);
                     c.interval = sdt;
                     std::memcpy(c.prev, c.local, sizeof(c.prev));
                     c.glide = !fresh;
-                    c.sampleTime = cam[h].time;
+                    c.sampleTime = t;
+                    float u = 0, v = 0, palm = 1;
+                    if (useLight) {
+                        u = lt[h].u, v = lt[h].v, palm = std::max(1e-3f, lt[h].size);
+                        c.trigger = c.grip = 0;  // the controller's buttons do that
+                    } else {
                     const auto& pts = cam[h].pts;
                     auto dist = [&](int a, int b) {  // in units of the picture's height
                         const float dx = (pts[a][0] - pts[b][0]) * aspect, dy = pts[a][1] - pts[b][1],
@@ -426,7 +440,7 @@ void VrControl::loop() {
                     };
                     // Gestures. A straight finger's tip is about 2 palm-lengths from the
                     // wrist, a curled one under 1.
-                    const float palm = std::max(1e-3f, dist(0, 9));
+                    palm = std::max(1e-3f, dist(0, 9));
                     auto curl = [&](int tip) { return std::clamp((1.75f - dist(tip, 0) / palm) / 0.8f, 0.0f, 1.0f); };
                     const float pinch = std::clamp((0.45f - dist(4, 8) / palm) / 0.25f, 0.0f, 1.0f);
                     c.trigger = std::max(curl(8), pinch);
@@ -434,8 +448,8 @@ void VrControl::loop() {
 
                     // Position: the middle of the palm in the picture, and its size.
                     const int palmPts[5] = {0, 5, 9, 13, 17};
-                    float u = 0, v = 0;
                     for (int k : palmPts) u += pts[k][0] / 5, v += pts[k][1] / 5;
+                    }
                     if (fresh) c.u.reset(), c.v.reset(), c.size.reset();
                     // Still hands: strong smoothing. Fast hands: almost none (beta).
                     u = c.u.filter(u, sdt, 0.8f, 6.0f);
@@ -465,7 +479,8 @@ void VrControl::loop() {
                     c.local[2] = gz;
                     for (int i = 0; i < 3; ++i) c.vel[i] = c.glide ? (c.local[i] - c.prev[i]) / sdt : 0.0f;
                 }
-                camHand[h] = c.sampleTime && now < c.sampleTime + 1500 && !(h == 1 && (aiming || clicking));
+                // A lost light bar gives the hand back to the controller's own arm quickly.
+                camHand[h] = c.sampleTime && now < c.sampleTime + (c.light ? 250 : 1500) && !(h == 1 && (aiming || clicking));
             }
         } else {
             camState[0].sampleTime = camState[1].sampleTime = 0;
@@ -583,7 +598,7 @@ void VrControl::loop() {
         }
 
         for (int h = 0; h < 2 && !slamming; ++h) {
-            if (jcHand[h]) {
+            if (jcHand[h] && !camHand[h]) {
                 // The arm, like Gorilla Tag's own (GorillaLocomotion): a hand touching
                 // something moves you by exactly as much as it moves, the other way.
                 // Controller centred: elbows bent, hands at your sides. Tip it forward /
@@ -668,6 +683,14 @@ void VrControl::loop() {
                 float target[3];
                 toWorld(local[0], local[1], local[2], target);
                 target[1] = local[1];
+                if (jcHand[h] && gorilla_) {
+                    // Controller + camera, Gorilla Tag: the camera places the hand, the
+                    // controller turns it. Without the trigger the hand stays just above the
+                    // ground, so only a held trigger grabs and pushes.
+                    const bool pressing = jc[h].buttons & (h == 0 ? JoyCons::kZL : JoyCons::kZR);
+                    const float ground = headHeight - handDrop_;
+                    if (!pressing) target[1] = std::max(target[1], ground + 0.08f);
+                }
                 // Right after the hand is (re)found it catches up quickly instead of jumping.
                 const float k = std::min(1.0f, (c.glide ? 60.0f : 20.0f) * dt);
                 for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * k;
