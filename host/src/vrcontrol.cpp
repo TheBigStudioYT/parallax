@@ -285,8 +285,6 @@ void VrControl::loop() {
     uint32_t jcEpoch[2] = {0, 0};
     float jcAvgHeading[2] = {0, 0};   // each Joy-Con's heading, averaged over ~5 s (auto-centre)
     uint32_t jcLastButtons[2] = {0, 0};
-    ULONGLONG homeDownAt = 0;      // right Joy-Con's Home: tap = game menu, hold = recentre
-    bool homeRecentred = false;
     ULONGLONG gameMenuUntil = 0;   // a short press of the game's menu button (left hand)
     float stickLook[2] = {0, 0};
     bool gtPressed[2] = {false, false};  // Gorilla Tag: trigger held last loop
@@ -491,7 +489,8 @@ void VrControl::loop() {
 
         // Joy-Cons.
         JoyCons::State jc[2];
-        bool jcHand[2] = {false, false};
+        bool jcHand[2] = {false, false};    // connected: buttons and sticks
+        bool jcMotion[2] = {false, false};  // its motion moves the hand too (PS4 only for now)
         Quat jcRot[2] = {{1, 0, 0, 0}, {1, 0, 0, 0}};
         const bool recenterAll = recenterRequested_.exchange(false);
         stickLook[0] = stickLook[1] = 0;
@@ -505,32 +504,27 @@ void VrControl::loop() {
                     jcCentered[h] = false;
                     continue;
                 }
-                const Quat raw = {jc[h].rot[0], jc[h].rot[1], jc[h].rot[2], jc[h].rot[3]};
-                // Recentre: Capture (left Joy-Con), holding Home (right Joy-Con), the PS4's
-                // touchpad click / PS button, the launcher's button, or when it connects.
                 const uint32_t down = jc[h].buttons & ~jcLastButtons[h];
-                const uint32_t up = ~jc[h].buttons & jcLastButtons[h];
-                bool pressed = false;
-                if (h == 0 || jc[h].ps4) {
-                    pressed = down & (h == 0 ? JoyCons::kCapture : JoyCons::kHome);
-                } else {
-                    // Right Joy-Con Home: a tap opens the game's menu (like Tab); hold it
-                    // for 0.8 s to recentre instead.
-                    if (down & JoyCons::kHome) homeDownAt = now, homeRecentred = false;
-                    if ((jc[h].buttons & JoyCons::kHome) && !homeRecentred && now - homeDownAt >= 800)
-                        pressed = homeRecentred = true;
-                    if ((up & JoyCons::kHome) && !homeRecentred) gameMenuUntil = now + 120;
-                }
                 // PS4 Options, on either controller: the game's menu (the left menu button,
                 // what Tab presses; the right one is SteamVR's own button).
                 if (jc[h].ps4 && (down & (JoyCons::kMinus | JoyCons::kPlus))) gameMenuUntil = now + 120;
                 jcLastButtons[h] = jc[h].buttons;
-                // The side-rail buttons nudge the laser angle until it runs out of the top end.
+                if (!jc[h].ps4) {
+                    // Joy-Cons: buttons and sticks only. Home opens the game's menu (like Tab).
+                    if (h == 1 && (down & JoyCons::kHome)) gameMenuUntil = now + 120;
+                    if (jc[h].buttons || jc[h].stick[0] || jc[h].stick[1] || jc[h].look[0] || jc[h].look[1]) lastActivity = now;
+                    continue;
+                }
+                jcMotion[h] = true;
+                const Quat raw = {jc[h].rot[0], jc[h].rot[1], jc[h].rot[2], jc[h].rot[3]};
+                // Recentre: the touchpad click / PS button, the launcher's button, or connecting.
+                const bool pressed = down & (h == 0 ? JoyCons::kCapture : JoyCons::kHome);
+                // Circle / Square nudge the laser angle.
                 if (down & (h == 0 ? JoyCons::kLSR : JoyCons::kRSR)) setJoyAim(joyAim_ + 5);
                 if (down & (h == 0 ? JoyCons::kLSL : JoyCons::kRSL)) setJoyAim(joyAim_ - 5);
-                // Arms lower / higher, 5 cm a press: PS4 D-pad down / up, left Joy-Con down / right.
-                if (down & (JoyCons::kArmDown | (h == 0 ? JoyCons::kDown : 0))) setArmDrop(armDrop_ + 0.05f);
-                if (down & (JoyCons::kArmUp | (h == 0 ? JoyCons::kRight : 0))) setArmDrop(armDrop_ - 0.05f);
+                // Arms lower / higher, 5 cm a press: D-pad down / up.
+                if (down & JoyCons::kArmDown) setArmDrop(armDrop_ + 0.05f);
+                if (down & JoyCons::kArmUp) setArmDrop(armDrop_ - 0.05f);
                 if (jc[h].epoch != jcEpoch[h]) jcCentered[h] = false, jcEpoch[h] = jc[h].epoch;
                 if (!jcCentered[h] || pressed || recenterAll) {
                     const float fwd[3] = {0, 0, -1};
@@ -540,39 +534,24 @@ void VrControl::loop() {
                     jcCentered[h] = true;
                     jcAvgHeading[h] = 0;
                 }
-                if (const float tc = joyCenterTime_; tc > 0) {
-                    // Auto-centre. Nothing can check a Joy-Con's heading (no compass), so it
+                {
+                    // Auto-centre. Nothing can check the heading (no compass), so it
                     // always creeps a little. In play your hands point forward on average,
                     // so: average the heading over the last ~5 s, and ease that average
-                    // (not where you point right now) back to straight ahead, 1/tc of it a
-                    // second, capped. Reaching sideways barely moves it; creep is removed.
+                    // (not where you point right now) back to straight ahead, 1/6 of it a
+                    // second, capped at 3 degrees a second. Reaching sideways barely moves it; creep is removed.
                     const float fwd[3] = {0, 0, -1};
                     float f[3];
                     rotate(mul(yawQ(jcYaw[h]), raw), fwd, f);
                     const float flat = std::sqrt(f[0] * f[0] + f[2] * f[2]);
                     if (flat > 0.3f) jcAvgHeading[h] += (std::atan2(-f[0], -f[2]) - jcAvgHeading[h]) * flat * dt / 5.0f;
-                    const float cap = joyCenterMax_ * 3.14159265f / 180.0f * dt;
-                    const float c = std::clamp(jcAvgHeading[h] * dt / tc, -cap, cap);
+                    const float cap = 3.0f * 3.14159265f / 180.0f * dt;
+                    const float c = std::clamp(jcAvgHeading[h] * dt / 6.0f, -cap, cap);
                     jcYaw[h] -= c;
                     jcAvgHeading[h] -= c;
                 }
                 if (!std::isfinite(jcYaw[h])) jcYaw[h] = 0;
-                Quat rel = mul(yawQ(jcYaw[h]), raw);
-                if (joyInvTurn_ || joyInvTilt_ || joyInvTwist_) {
-                    // Split into turn, then tilt, then twist; reverse the chosen ones.
-                    const float fwd[3] = {0, 0, -1};
-                    float f[3];
-                    rotate(rel, fwd, f);
-                    float yawA = std::atan2(-f[0], -f[2]);
-                    float pitchA = std::asin(std::clamp(f[1], -1.0f, 1.0f));
-                    const Quat base = mul(yawQ(yawA), pitchQ(pitchA));
-                    const Quat twist = mul({base.w, -base.x, -base.y, -base.z}, rel);  // about z
-                    float rollA = 2 * std::atan2(twist.z, twist.w);
-                    if (joyInvTurn_) yawA = -yawA;
-                    if (joyInvTilt_) pitchA = -pitchA;
-                    if (joyInvTwist_) rollA = -rollA;
-                    rel = mul(mul(yawQ(yawA), pitchQ(pitchA)), Quat{std::cos(rollA / 2), 0, 0, std::sin(rollA / 2)});
-                }
+                const Quat rel = mul(yawQ(jcYaw[h]), raw);
                 jcRot[h] = mul(bodyYaw, rel);
                 // Playing? A button, the stick, or a turn of more than about 2 degrees.
                 const float dot = std::fabs(raw.w * jcLastRaw[h].w + raw.x * jcLastRaw[h].x +
@@ -598,7 +577,7 @@ void VrControl::loop() {
         }
 
         for (int h = 0; h < 2 && !slamming; ++h) {
-            if (jcHand[h] && !camHand[h]) {
+            if (jcMotion[h] && !camHand[h]) {
                 // The arm, like Gorilla Tag's own (GorillaLocomotion): a hand touching
                 // something moves you by exactly as much as it moves, the other way.
                 // Controller centred: elbows bent, hands at your sides. Tip it forward /
@@ -748,7 +727,7 @@ void VrControl::loop() {
         const float gaze[3] = {-sy * cp * 3.0f, headHeight + sp * 3.0f, -cy * cp * 3.0f};
         for (int h = 0; h < 2; ++h) {
             Quat rot = groundRot;
-            if (jcHand[h] && !slamming) {
+            if (jcMotion[h] && !slamming) {
                 rot = mul(jcRot[h], pitchQ(joyAim_ * 3.14159265f / 180.0f));
             } else if (camHand[h] && !slamming) {
                 // Point from your eyes through your hand, so pointing aims the laser.

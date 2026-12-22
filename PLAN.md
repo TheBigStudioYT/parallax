@@ -483,3 +483,31 @@ over a seen hand for that side; lost for 250 ms, the controller's own arm (v0.8.
 over. Joy-Cons with webcam hands get the seen hand's position the same way. In Gorilla Tag
 mode the camera-placed hand stays 8 cm above the ground unless its trigger is held.
 lt2.cpp checks it end to end.
+
+## Joy-Con tracking, second try (planned; not built)
+
+Removed after v0.8.17 at the user's request: Joy-Con motion decoding, stored calibration,
+auto-centre, inverts, laser nudges, and rotation-to-arm mapping. Joy-Cons are buttons and
+sticks only until this is built. PS4 motion is unchanged. (Old code: git, 43010ab. Axes
+worth keeping: left c = (-sy, sz, -sx), right c = (sy, -sz, -sx).)
+
+Why the old way felt bad: it turned the controller's ANGLE into a hand position, so moving
+your arm without turning your wrist did nothing, and turning your wrist moved the hand.
+
+New way: measure each stroke. A motion sensor can't hold a position for long, but over one
+fast swing (0.2-0.5 s) its accelerometer can measure the movement itself.
+feas.py (simple model, constant tilt error): 0.5 m strokes of 0.2-0.5 s within about 1%
+when the hand is momentarily still first; 4% at 1 s. Real hands will be worse, mostly from
+tilt error that changes during the swing.
+
+1. Recorder: a button that saves 30 s of raw Joy-Con data to a file, with on-screen prompts
+   (hold still, push back, reach, both hands, twist only). Tune on that, not on guesses.
+2. Rotation: rotates the hand only. Accelerometer trusted only when it reads about 1 g.
+   Accelerometer range set to 16 g (subcommand 0x41): a 0.5 m stroke in 0.2 s peaks at 8 g.
+3. Location: gravity removed, integrated twice; speed zeroed whenever the hand is still; a
+   soft spring home (hands at your sides, elbows bent) that is weak during a swing.
+4. Gorilla Tag: trigger held = hand planted, body moves opposite the measured stroke, and
+   release speed is the measured speed. Forward swing with the trigger up can't grab.
+5. Replay the recordings through row.cpp (the game's movement rules) and pass before release:
+   stroke direction within 20 degrees, length within 25%, twist-only moves the hand < 5 cm,
+   no backward launches.

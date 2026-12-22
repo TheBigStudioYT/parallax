@@ -16,8 +16,6 @@ constexpr USHORT kNintendo = 0x057E, kJoyConL = 0x2006, kJoyConR = 0x2007;
 // Sony: DualShock 4 (first and second model) and its USB wireless adapter.
 constexpr USHORT kSony = 0x054C, kDs4A = 0x05C4, kDs4B = 0x09CC, kDs4Dongle = 0x0BA0;
 constexpr float kDegToRad = 3.14159265f / 180.0f;
-constexpr float kAccelScale = 0.000244f;  // raw -> g (+-8 g)
-constexpr float kGyroScale = 0.070f;      // raw -> degrees/s (+-2000 dps)
 
 int16_t le16(const uint8_t* p) { return int16_t(uint16_t(p[0] | (p[1] << 8))); }
 
@@ -44,18 +42,6 @@ void toBody(const float q[4], const float v[3], float out[3]) {
 void cross(const float a[3], const float b[3], float out[3]) {
     const float r[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
     std::memcpy(out, r, sizeof(r));
-}
-
-// The Joy-Con's sensor axes -> controller axes (x right, y up, z back, held like a remote:
-// top end forward, buttons up). Sensor X runs along the Joy-Con toward its top (shoulder
-// button) end; Z leaves the button face on the left Joy-Con and the back on the right one
-// (factory "flat on a table" offsets: Z = +4081 left, -4081 right).
-void toController(int side, const float s[3], float c[3]) {
-    if (side == 0) {
-        c[0] = -s[1], c[1] = s[2], c[2] = -s[0];
-    } else {
-        c[0] = s[1], c[1] = -s[2], c[2] = -s[0];
-    }
 }
 
 }  // namespace
@@ -160,38 +146,7 @@ void JoyCons::fuse(Fusion& f, const float accRaw[3], const float gyroRaw[3], flo
     }
 }
 
-void JoyCons::setCalibration(int side, const uint8_t* c, bool user) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    Fusion& f = fusion_[side & 1];
-    if (f.haveUserCalibration && !user) return;  // the user's own calibration wins
-    for (int i = 0; i < 3; ++i) {
-        const int origin = le16(c + 12 + 2 * i), sens = le16(c + 18 + 2 * i);
-        if (sens - origin < 5000 || sens - origin > 25000 || origin < -2000 || origin > 2000) return;  // blank / broken
-        f.gyroOrigin[i] = float(origin);
-        f.gyroScale[i] = 936.0f / float(sens - origin);  // dps per count (+-2000 dps range)
-    }
-    f.haveCalibration = true;
-    f.haveUserCalibration |= user;
-    if (!f.tableLearnt) {  // the stored zero point beats a guess made while held
-        for (float& b : f.bias) b = 0;
-        for (float& v : f.integral) v = 0;
-        f.biasLearnt = true;
-    }
-}
-
-bool JoyCons::hasCalibration(int side) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return fusion_[side & 1].haveCalibration;
-}
-
 void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
-    // A reply to "read SPI flash" (0x10): address at 15..18, length 19, data from 20.
-    if (n >= 46 && d[0] == 0x21 && d[14] == 0x10 && (d[13] & 0x80)) {
-        const uint32_t addr = d[15] | (d[16] << 8) | (d[17] << 16) | (uint32_t(d[18]) << 24);
-        if (addr == 0x6020 && d[19] >= 24) setCalibration(side, d + 20, false);
-        if (addr == 0x8026 && d[19] >= 26 && d[20] == 0xB2 && d[21] == 0xA1) setCalibration(side, d + 22, true);
-        return;
-    }
     if (n < 49 || d[0] != 0x30) return;
     std::lock_guard<std::mutex> lock(mutex_);
     State& st = states_[side];
@@ -209,18 +164,6 @@ void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
     st.look[0] = side == 1 ? v[0] : 0;
     st.look[1] = side == 1 ? v[1] : 0;
 
-    Fusion& f = fusion_[side];
-    for (int k = 0; k < 3; ++k) {  // three samples, 5 ms apart
-        const uint8_t* m = d + 13 + k * 12;
-        const float accRaw[3] = {le16(m) * kAccelScale, le16(m + 2) * kAccelScale, le16(m + 4) * kAccelScale};
-        float gyroRaw[3];
-        for (int i = 0; i < 3; ++i) gyroRaw[i] = (le16(m + 6 + 2 * i) - f.gyroOrigin[i]) * f.gyroScale[i];
-        float acc[3], gyro[3];
-        toController(side, accRaw, acc);
-        toController(side, gyroRaw, gyro);
-        fuse(f, acc, gyro, 0.005f);
-    }
-    std::memcpy(st.rot, f.q, sizeof(st.rot));
 }
 
 // --- the devices ----------------------------------------------------------------------
@@ -259,20 +202,11 @@ void subcommand(HANDLE h, USHORT outLen, uint8_t& counter, uint8_t cmd, const st
 
 void JoyCons::readLoop(Device* d) {
     auto setup = [&] {
-        subcommand(d->handle, d->outLen, d->counter, 0x40, {0x01});  // motion sensor on
+        subcommand(d->handle, d->outLen, d->counter, 0x40, {0x00});  // motion sensor off (not used for now)
         subcommand(d->handle, d->outLen, d->counter, 0x03, {0x30});  // full 60 Hz reports
         subcommand(d->handle, d->outLen, d->counter, 0x30, {uint8_t(d->side == 0 ? 0x01 : 0x08)});  // a player light
     };
     setup();
-    // Ask for the stored calibration: factory (0x6020, 24 bytes) and the user's (0x8026:
-    // a 2-byte "is set" mark, then 24 bytes). Asked again until the answer comes.
-    auto askCalibration = [&] {
-        subcommand(d->handle, d->outLen, d->counter, 0x10, {0x20, 0x60, 0x00, 0x00, 24});
-        subcommand(d->handle, d->outLen, d->counter, 0x10, {0x26, 0x80, 0x00, 0x00, 26});
-    };
-    askCalibration();
-    int calTries = 1;
-    ULONGLONG lastAsk = GetTickCount64();
     std::vector<uint8_t> buf(std::max<USHORT>(d->inLen, 64));
     OVERLAPPED ov{};
     ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -289,8 +223,6 @@ void JoyCons::readLoop(Device* d) {
             if (buf[0] == 0x30) {
                 handleReport(d->side, buf.data(), got);
                 lastFull = lastReport = GetTickCount64();
-            } else if (buf[0] == 0x21) {
-                handleReport(d->side, buf.data(), got);  // subcommand replies (calibration)
             }
         } else {
             break;
@@ -298,11 +230,6 @@ void JoyCons::readLoop(Device* d) {
         // Silent for 4 s even after asking again (a Bluetooth hiccup can leave the
         // connection open but dead): close it, and the scanner opens it afresh.
         if (GetTickCount64() - lastReport > 4000) break;
-        if (calTries < 5 && !hasCalibration(d->side) && GetTickCount64() - lastAsk > 1500) {
-            askCalibration();
-            ++calTries;
-            lastAsk = GetTickCount64();
-        }
         // Not in full report mode (just connected, or another app changed it): ask again.
         if (GetTickCount64() - lastFull > 1500) {
             setup();

@@ -1,11 +1,11 @@
-// Nintendo Switch Joy-Cons as VR controllers: buttons, sticks and orientation from their
-// motion sensors, read over Bluetooth HID (pair them in Windows' Bluetooth settings first).
+// Motion controllers read over HID: Nintendo Switch Joy-Cons (buttons and sticks only; their
+// motion tracking was removed to be redesigned, see PLAN.md) and PS4 controllers (buttons,
+// sticks and orientation).
 //
-// Protocol: the community's reverse-engineering notes (dekuNukem/Nintendo_Switch_Reverse_
-// Engineering). Each Joy-Con is switched to its full 60 Hz report (subcommand 0x03, 0x30)
-// with the motion sensor on (0x40, 1); every report carries three motion samples 5 ms apart.
-// Orientation comes from the gyro, kept level by the accelerometer (a Mahony filter); the
-// heading drifts slowly, so VrControl lets you recentre it.
+// Joy-Con protocol: the community's notes (dekuNukem/Nintendo_Switch_Reverse_Engineering).
+// Each is switched to its full 60 Hz report (subcommand 0x03, 0x30). PS4 orientation comes
+// from the gyro, kept level by the accelerometer (a Mahony filter); its heading drifts
+// slowly, so VrControl recentres it.
 #pragma once
 
 #include <windows.h>
@@ -65,11 +65,6 @@ public:
 
     // Feeds one raw input report to the reader for `side` (exposed for tests).
     void handleReport(int side, const uint8_t* data, size_t size);
-    // The Joy-Con's stored calibration (24 bytes: accel origin, accel sensitivity, gyro
-    // origin, gyro sensitivity, 3 x int16 each). `user` = recalibrated in Switch settings.
-    void setCalibration(int side, const uint8_t* cal24, bool user);
-    bool hasCalibration(int side);
-
     // PS4 controllers (DualShock 4, USB or Bluetooth): each one is a whole hand. Its
     // buttons are turned into the Joy-Con ones that hand uses (see ps4Buttons), so the
     // rest of the app treats it as a Joy-Con. `report` starts with its report ID.

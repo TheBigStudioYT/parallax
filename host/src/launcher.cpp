@@ -1250,18 +1250,9 @@ void Launcher::loadSettings() {
             const float v = std::wcstof(b, &end);
             return end == b ? def : v;
         };
-        // v0.8.6 changed how auto-centre works, so it has new keys (and new defaults).
-        joySet_.centerTime = std::clamp(readF(L"AutoCentreSeconds", 6.0f), 0.0f, 600.0f);
-        joySet_.centerMax = std::clamp(readF(L"AutoCentreMaxSpeed", 3.0f), 0.0f, 180.0f);
         joySet_.laserAngle = vr_.joyAim();
         joySet_.deadZone = std::clamp(int(GetPrivateProfileIntW(L"JoyCon", L"StickDeadZone", 20, file.c_str())), 0, 60);
         joySet_.armDrop = std::clamp(readF(L"ArmLowerOffset", 0.35f), 0.0f, 1.0f);
-        // v0.8.6 fixed the turning directions themselves, so inverts ticked before then
-        // (to work around them) would now reverse a correct Joy-Con: start them off.
-        const bool fresh = GetPrivateProfileIntW(L"JoyCon", L"Motion", 0, file.c_str()) >= 2;
-        joySet_.invTurn = fresh && GetPrivateProfileIntW(L"JoyCon", L"InvertTurn", 0, file.c_str()) != 0;
-        joySet_.invTilt = fresh && GetPrivateProfileIntW(L"JoyCon", L"InvertTilt", 0, file.c_str()) != 0;
-        joySet_.invTwist = fresh && GetPrivateProfileIntW(L"JoyCon", L"InvertTwist", 0, file.c_str()) != 0;
         applyJoySettings();
     }
     joycons_.setKind(GetPrivateProfileIntW(L"JoyCon", L"Controller", 0, library::settingsFile().c_str()));
@@ -1272,9 +1263,7 @@ void Launcher::loadSettings() {
 }
 
 void Launcher::applyJoySettings() {
-    vr_.setJoyAutoCenter(joySet_.centerTime, joySet_.centerMax);
     vr_.setJoyAim(joySet_.laserAngle);
-    vr_.setJoyInvert(joySet_.invTurn, joySet_.invTilt, joySet_.invTwist);
     joycons_.setDeadZone(joySet_.deadZone / 100.0f);
     vr_.setArmDrop(joySet_.armDrop);
 }
@@ -1293,20 +1282,14 @@ void Launcher::saveSettings() {
     {
         const std::wstring file = library::settingsFile();
         wchar_t b[32];
-        swprintf(b, 32, L"%g", joySet_.centerTime);
-        WritePrivateProfileStringW(L"JoyCon", L"AutoCentreSeconds", b, file.c_str());
-        swprintf(b, 32, L"%g", joySet_.centerMax);
-        WritePrivateProfileStringW(L"JoyCon", L"AutoCentreMaxSpeed", b, file.c_str());
-        for (const wchar_t* old : {L"AutoCenter", L"CenterTime", L"CenterMax"})  // older versions' keys
+        // Settings of the removed Joy-Con tracking (and older versions' keys).
+        for (const wchar_t* old : {L"AutoCenter", L"CenterTime", L"CenterMax", L"AutoCentreSeconds", L"AutoCentreMaxSpeed",
+                                   L"Motion", L"InvertTurn", L"InvertTilt", L"InvertTwist"})
             WritePrivateProfileStringW(L"JoyCon", old, nullptr, file.c_str());
-        WritePrivateProfileStringW(L"JoyCon", L"Motion", L"2", file.c_str());
         joySet_.armDrop = vr_.armDrop();  // the D-pad may have changed it
         swprintf(b, 32, L"%g", joySet_.armDrop);
         WritePrivateProfileStringW(L"JoyCon", L"ArmLowerOffset", b, file.c_str());
         WritePrivateProfileStringW(L"JoyCon", L"StickDeadZone", std::to_wstring(joySet_.deadZone).c_str(), file.c_str());
-        WritePrivateProfileStringW(L"JoyCon", L"InvertTurn", joySet_.invTurn ? L"1" : L"0", file.c_str());
-        WritePrivateProfileStringW(L"JoyCon", L"InvertTilt", joySet_.invTilt ? L"1" : L"0", file.c_str());
-        WritePrivateProfileStringW(L"JoyCon", L"InvertTwist", joySet_.invTwist ? L"1" : L"0", file.c_str());
     }
     WritePrivateProfileStringW(L"JoyCon", L"Aim", std::to_wstring(vr_.joyAim()).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"VR", L"MicOverlay", micOverlay_ ? L"1" : L"0", library::settingsFile().c_str());
@@ -2155,11 +2138,9 @@ void Launcher::drawVr(float x0, float w, float h) {
                    L"swaps hands, Circle/Square tilt the laser, D-pad down/up lowers/raises the arms. Gorilla Tag mode: R2/L2 grab, and a hand only touches the "
                    L"ground while you hold its trigger."
                  : L"Pair each one in Windows Settings > Bluetooth > Add device (hold the small button on its side "
-                   L"rail until the lights run). Hold them like remotes: top end (ZL/ZR) forward, buttons up. The "
-                   L"laser comes out of the top end: if it's off in game, tap SR (up) or SL (down) on the side rail "
-                   L"until it lines up. Lay them down for a second now and then: they relearn their gyro. Settings: "
-                   L"invert, auto-centre. ZL/ZR trigger, L/R grip, right stick turns and looks, Home = game menu "
-                   L"(hold to recentre), Capture recentres. Left D-pad down/right: arms lower/higher. Gorilla Tag mode: ZR/ZL grab, a hand only touches the ground while its trigger is held.",
+                   L"rail until the lights run). Motion tracking is removed while it's rebuilt: for now Joy-Cons are "
+                   L"buttons and sticks only, and the touchpad or webcam moves your hands. ZL/ZR trigger, L/R grip, left "
+                   L"stick moves, right stick turns and looks, Home = game menu. Gorilla Tag mode: ZR/ZL grab.",
              rect(c5.left + 26, c5.top + 100, c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
         button(rect(c5.right - 196, c5.top + 56, c5.right - 24, c5.top + 92), L"Recenter", IdJoyRecenter, false);
         wchar_t jaim[64];
