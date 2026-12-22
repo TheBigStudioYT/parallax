@@ -389,3 +389,16 @@ v0.8.8: the user's idea (tried and found easy): the right stick turns your view.
 stick = the hand's thumbstick, right stick = look (either pad). Joy-Cons: the right
 Joy-Con's stick = look (no longer sent to the game). Same view turn as the arrow keys,
 squared for fine aiming, up to ~2.5 rad/s yaw and 1.5 rad/s pitch at full tilt.
+
+v0.8.9: one-click "Launch & set up" (Quick start card on the Virtual headset page):
+installs / updates the driver, turns on the controls, and if no Joy-Con / PS4 controller
+is reading, lists Bluetooth devices whose names look like controllers (Joy-Con, Wireless
+Controller, DualShock, Pro Controller, ...: BluetoothFindFirstDevice) and asks about each
+("is this the one?"; yes switches the controller kind to match and waits 30 s for it);
+with none, offers Bluetooth settings (keeps looking for 2 min) or touchpad only; then
+starts SteamVR (steam://rungameid/250820). Sidebar: Restart (starts a new copy with
+--wait-pid, closes this one) and Update (newest parallax*.zip / parallax-host*.exe in
+Downloads; version from a PARALLAX_VERSION= mark, or the UTF-16 "v0.x.y" in older builds;
+the running exe is renamed to parallax-host.old.exe, the new one written, restart; the
+old copy is deleted at the next start). Tested in Wine: the setup questions, update from
+a zip (replaced, restarted, cleaned up).

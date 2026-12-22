@@ -6,6 +6,7 @@
 #include <shellapi.h>
 
 #include "launcher.h"
+#include "quickstart.h"
 
 namespace {
 
@@ -128,7 +129,15 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCmd) {
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine, int showCmd) {
+    // Restart / Update: wait for the old copy to close first.
+    if (const wchar_t* w = cmdLine ? wcsstr(cmdLine, L"--wait-pid ") : nullptr) {
+        if (HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, DWORD(_wtoi(w + 11)))) {
+            WaitForSingleObject(old, 15000);
+            CloseHandle(old);
+        }
+    }
+    quick::cleanUpOldCopies();
     enableDpiAwareness();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);  // for the file dialog and Explorer
 

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "quickstart.h"
 #include "vrsetup.h"
 
 namespace {
@@ -38,7 +39,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.8.8";
+const wchar_t* kVersion = L"v0.8.9";
+// Lets Update read the version of a downloaded copy.
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.8.9";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -482,6 +485,16 @@ void Launcher::drawSidebar(float h) {
         y += 52;
     }
 
+    // Restart (reloads everything) and Update (from the Downloads folder).
+    {
+        const D2D1_RECT_F rs = rect(16, h - 92, 120, h - 58), up = rect(128, h - 92, kSidebarW - 16, h - 58);
+        fill(rs, hover_ == IdRestart ? kPanelHover : kPanel, 10);
+        fill(up, hover_ == IdUpdate ? kPanelHover : kPanel, 10);
+        text(L"Restart", rs, fBodyCenter_, kInk);
+        text(L"Update", up, fBodyCenter_, kInk);
+        addHit(rs, IdRestart);
+        addHit(up, IdUpdate);
+    }
     text(std::wstring(kVersion) + L"  ·  Desktop mode", rect(24, h - 48, kSidebarW - 12, h - 20),
          fSmall_, kMuted);
 }
@@ -816,6 +829,20 @@ void Launcher::onCommand(int id, bool rightButton) {
         saveSettings();
         break;
     }
+    case IdQuickStart:
+        if (quickState_) {
+            quickState_ = 0;
+            showToast(L"Stopped looking for controllers.");
+        } else {
+            quickStart();
+        }
+        break;
+    case IdRestart:
+        if (!quick::restart(hwnd_)) showToast(L"Couldn't restart Parallax.");
+        break;
+    case IdUpdate:
+        checkForUpdate();
+        break;
     case IdJoyKind: {
         // A small drop-down: which motion controllers to use.
         HMENU m = CreatePopupMenu();
@@ -981,6 +1008,7 @@ void Launcher::showToast(const std::wstring& message) {
 
 void Launcher::tick() {
     if (!toast_.empty() && GetTickCount64() >= toastUntil_) toast_.clear();
+    if (quickState_ && !quickBusy_) quickStep();
     if (page_ == PageVr) refreshVrStatus();
     // While waiting for a headset, look again every few seconds so plugging it in just works.
     if (page_ == PageImport && GetTickCount64() - lastDevicePoll_ >= 3000) {
@@ -988,6 +1016,164 @@ void Launcher::tick() {
         if (!st.busy && (st.state == ImpNoDevice || st.state == ImpUnauthorized)) startImportCheck();
     }
     invalidate();  // keeps the clock current
+}
+
+// ---------------------------------------------------------------------------
+// Quick start, update
+
+namespace {
+bool controllersOn(JoyCons& j) {
+    for (int h = 0; h < 2; ++h) {
+        const JoyCons::State st = j.state(h);
+        if (st.connected && GetTickCount64() < st.time + 1500) return true;
+    }
+    return false;
+}
+const wchar_t* kindName(int k) { return k == 0 ? L"Joy-Con" : k == 1 ? L"PS4 controller" : L"controller"; }
+}  // namespace
+
+void Launcher::quickStart() {
+    if (quickBusy_) return;
+    refreshVrStatus();
+    page_ = PageVr;
+    if (!vrHaveSteamVr_) {
+        if (MessageBoxW(hwnd_, L"SteamVR isn't installed. It's free on Steam.\n\nOpen Steam to install it?", L"Parallax",
+                        MB_YESNO | MB_ICONINFORMATION) == IDYES)
+            ShellExecuteW(hwnd_, L"open", L"steam://install/250820", nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    if (!vrInstalled_ || vrOutdated_) {
+        std::wstring error;
+        if (vrOutdated_ && vrsetup::steamVrRunning()) {
+            MessageBoxW(hwnd_, L"The driver needs an update. Close SteamVR, then click Launch & set up again.", L"Parallax",
+                        MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        if (!vrsetup::install(error)) {
+            MessageBoxW(hwnd_, error.c_str(), L"Parallax", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        refreshVrStatus();
+    }
+    if (!vr_.running() && !vr_.start(hwnd_)) {
+        showToast(L"Couldn't start the controls.");
+        return;
+    }
+    if (controllersOn(joycons_)) {
+        quickLaunch(true);
+        return;
+    }
+    quickState_ = 1;
+    quickSince_ = GetTickCount64();
+    quickDeadline_ = 0;
+    quickAsked_.clear();
+    quickSettingsOpened_ = false;
+    showToast(L"Looking for your controllers\u2026");
+    invalidate();
+}
+
+void Launcher::quickLaunch(bool controllers) {
+    quickState_ = 0;
+    if (!vr_.running()) vr_.start(hwnd_);
+    quick::launchSteamVr();
+    showToast(controllers ? L"Controllers ready. Starting SteamVR\u2026 (point them forward and press recentre)"
+                          : L"Starting SteamVR with the touchpad and keys\u2026");
+    invalidate();
+}
+
+void Launcher::quickStep() {
+    const ULONGLONG now = GetTickCount64();
+    if (controllersOn(joycons_)) {
+        quickLaunch(true);
+        return;
+    }
+    if (now - quickSince_ < 3000) return;  // give the scanner a moment (it looks every 2 s)
+    quickBusy_ = true;  // message boxes below keep the timer running
+    if (quickState_ == 2) {
+        if (now > quickDeadline_) {
+            const int r = MessageBoxW(hwnd_,
+                L"Your controller hasn't connected to Parallax yet.\n\n"
+                L"Wake it up (PS4: press the PS button; Joy-Con: press any button). If Windows shows it as connected "
+                L"but Parallax doesn't, DS4Windows or Steam may be holding it: close DS4Windows, or turn off Steam's "
+                L"PlayStation / Switch controller support (Steam > Settings > Controller).\n\n"
+                L"Yes: keep waiting\nNo: play with the touchpad only\nCancel: stop",
+                L"Parallax", MB_YESNOCANCEL | MB_ICONQUESTION);
+            if (r == IDYES) quickDeadline_ = GetTickCount64() + 30000;
+            else if (r == IDNO) quickLaunch(false);
+            else quickState_ = 0;
+        }
+        quickBusy_ = false;
+        return;
+    }
+    // Looking: offer each controller-like Bluetooth device once, the chosen kind first.
+    auto found = quick::bluetoothControllers();
+    std::stable_sort(found.begin(), found.end(), [&](const quick::BtController& a, const quick::BtController& b) {
+        return (a.kind == joycons_.kind()) > (b.kind == joycons_.kind());
+    });
+    for (const auto& c : found) {
+        if (std::find(quickAsked_.begin(), quickAsked_.end(), c.name) != quickAsked_.end()) continue;
+        quickAsked_.push_back(c.name);
+        std::wstring q = L"Found \u201C" + c.name + L"\u201D in Bluetooth (" +
+                         (c.connected ? L"connected" : L"paired, not connected right now") + L").\n\nIs this the " +
+                         kindName(c.kind) + L" you want to use?";
+        if (MessageBoxW(hwnd_, q.c_str(), L"Parallax", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+            if (c.kind >= 0 && c.kind != joycons_.kind()) {
+                joycons_.setKind(c.kind);
+                saveSettings();
+            }
+            if (!c.connected)
+                MessageBoxW(hwnd_, c.kind == 0 ? L"Press any button on the Joy-Con to wake it up. Parallax connects as soon as Windows does."
+                                               : L"Press the PS button on the controller to wake it up. Parallax connects as soon as Windows does.",
+                            L"Parallax", MB_OK | MB_ICONINFORMATION);
+            quickState_ = 2;
+            quickDeadline_ = GetTickCount64() + 30000;
+        }
+        quickBusy_ = false;
+        return;  // one question a tick
+    }
+    if (!quickSettingsOpened_ || now > quickDeadline_) {
+        const int r = MessageBoxW(hwnd_,
+            quickSettingsOpened_
+                ? L"Still no controllers.\n\nYes: keep looking\nNo: play with the touchpad only\nCancel: stop"
+                : L"No Joy-Cons or PS4 controllers found.\n\nTurn them on and pair them in Windows Bluetooth settings "
+                  L"(Add device > Bluetooth). PS4: hold Share + PS until the light flashes fast. Joy-Con: hold the small "
+                  L"button on its side rail until the lights run. A PS4 controller can also just be plugged in by USB.\n\n"
+                  L"Yes: open Bluetooth settings (Parallax keeps looking)\nNo: play with the touchpad only\nCancel: stop",
+            L"Parallax", MB_YESNOCANCEL | MB_ICONQUESTION);
+        if (r == IDYES) {
+            if (!quickSettingsOpened_) ShellExecuteW(hwnd_, L"open", L"ms-settings:bluetooth", nullptr, nullptr, SW_SHOWNORMAL);
+            quickSettingsOpened_ = true;
+            quickDeadline_ = GetTickCount64() + 120000;
+        } else if (r == IDNO) {
+            quickLaunch(false);
+        } else {
+            quickState_ = 0;
+        }
+    }
+    quickBusy_ = false;
+}
+
+void Launcher::checkForUpdate() {
+    quick::Update u;
+    std::wstring error;
+    if (!quick::findUpdate(u, kVersion, error)) {
+        MessageBoxW(hwnd_, error.c_str(), L"Parallax update", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    const std::wstring ver = u.version.empty() ? L"an unknown version" : u.version;
+    std::wstring q;
+    UINT flags = MB_YESNO | MB_ICONQUESTION;
+    if (u.newer) {
+        q = L"Found Parallax " + ver + L" in your Downloads folder:\n" + u.path + L"\n\nThis copy is " + kVersion +
+            L". Install the update and restart?";
+    } else {
+        q = L"The newest Parallax download is " + ver + L":\n" + u.path + L"\n\nThis copy is already " + kVersion +
+            L", so it isn't newer. Install it anyway?";
+        flags |= MB_DEFBUTTON2;
+    }
+    if (MessageBoxW(hwnd_, q.c_str(), L"Parallax update", flags) != IDYES) return;
+    saveSettings();
+    if (!quick::installUpdate(u, hwnd_, error)) MessageBoxW(hwnd_, error.c_str(), L"Parallax update", MB_OK | MB_ICONWARNING);
 }
 
 // ---------------------------------------------------------------------------
@@ -1690,8 +1876,22 @@ void Launcher::drawVr(float x0, float w, float h) {
         return r;
     };
 
-    // 1. The driver.
+    // Quick start: everything below in one click.
     float y = kGridTop - 16;
+    {
+        std::wstring qt;
+        UINT32 qa = kTeal;
+        if (quickState_ == 1) qt = L"Looking for your controllers\u2026 (turn them on; pair them in Bluetooth if they're new)", qa = 0xF4B942;
+        else if (quickState_ == 2) qt = L"Waiting for your controller to connect\u2026 (press its PS / any button to wake it)", qa = 0xF4B942;
+        else qt = L"Installs the driver if needed, turns on the controls and touchpad, finds your Joy-Cons or PS4 "
+                  L"controllers (helping you connect them), then starts SteamVR.";
+        D2D1_RECT_F cq = card(y, 96, L"Quick start", qt, qa);
+        button(rect(cq.right - 196, cq.top + 28, cq.right - 24, cq.top + 66),
+               quickState_ ? L"Cancel" : L"Launch & set up", IdQuickStart, quickState_ == 0);
+        y += 108;
+    }
+
+    // 1. The driver.
     std::wstring driverText, driverButton;
     UINT32 driverAccent = kCoral;
     if (!vrHaveSteamVr_) {

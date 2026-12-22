@@ -60,6 +60,7 @@ private:
         IdPlayAction, IdPlayStop, IdPlayBack,
         IdNavVr, IdVrDriver, IdVrToggle, IdVrLook, IdVrReach, IdVrAim, IdVrDrop,
         IdCamToggle, IdCamPick, IdCamGain, IdCamFlip, IdCamSharp, IdJoyRecenter, IdJoyAim, IdJoySettings, IdJoyKind,
+        IdQuickStart, IdRestart, IdUpdate,
         IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
         IdApp = 1000,  // IdApp + index into apps_
@@ -212,6 +213,17 @@ private:
     int mocapCamera_ = 0;
     int mocapGain_ = 2;  // index into kMocapGains
     bool mocapFlip_ = false, mocapSharp_ = false;
+    // "Launch & set up": 0 = idle, 1 = looking for controllers, 2 = waiting for the one
+    // you confirmed to connect.
+    void quickStart();
+    void quickStep();
+    void quickLaunch(bool controllers);
+    int quickState_ = 0;
+    ULONGLONG quickSince_ = 0, quickDeadline_ = 0;
+    bool quickBusy_ = false;              // a question is open (the timer keeps ticking)
+    std::vector<std::wstring> quickAsked_; // Bluetooth names already offered
+    bool quickSettingsOpened_ = false;
+    void checkForUpdate();
     JoySettings joySet_;             // Joy-Cons: auto-centre, laser angle, invert
     bool vrHaveSteamVr_ = false, vrInstalled_ = false, vrOutdated_ = false, vrSteamRunning_ = false;
     int vrLook_ = 2, vrReach_ = 2;  // indexes into kVrSpeeds

@@ -61,6 +61,15 @@ zip).
 - **Hand movement** scales how far the virtual hands move. Space still jumps, and a hand the
   camera can't see falls back to the touchpad.
 
+### Quick start, Restart and Update (v0.8.9)
+
+- **Launch & set up** (top of the Virtual headset page) does everything: installs the driver,
+  turns on the controls and touchpad, finds your Joy-Cons or PS4 controllers (asking about
+  any it sees in Bluetooth, or helping you pair them), then starts SteamVR.
+- **Restart** (bottom of the sidebar) closes Parallax and opens it again.
+- **Update** looks in your Downloads folder for the newest Parallax download
+  (`parallax-host.zip`), and installs it and restarts if it's newer.
+
 ### Joy-Cons (motion controllers)
 
 > **PS4 controllers too (v0.8.7):** pick *PS4 controllers* in card 5's drop-down. Plug them
