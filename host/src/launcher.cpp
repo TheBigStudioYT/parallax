@@ -1,5 +1,7 @@
 #include "launcher.h"
 
+#include <shlobj.h>
+
 #include <commdlg.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
@@ -40,9 +42,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.8.17";
+const wchar_t* kVersion = L"v0.9.0";
 // Lets Update read the version of a downloaded copy.
-__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.8.17";
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.9.0";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -141,6 +143,7 @@ bool Launcher::init(HWND hwnd) {
     fBodyRight_  = makeFormat(15, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING);
     fSmall_      = makeFormat(13, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
     fSmallWrap_  = makeFormat(13, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false);
+    fHeadingWrap_ = makeFormat(20, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false);
     fLetter_     = makeFormat(56, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
     fPlus_       = makeFormat(48, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_TEXT_ALIGNMENT_CENTER);
     for (auto* f : formats_) if (!f) return false;
@@ -880,6 +883,9 @@ void Launcher::onCommand(int id, bool rightButton) {
             showToast(L"Controller settings saved.");
         }
         break;
+    case IdJoyRecord:
+        toggleRecording();
+        break;
     case IdJoyRecenter:
         vr_.recenter();
         showToast(L"Recentred. Point both controllers forward when you press it.");
@@ -1017,9 +1023,86 @@ void Launcher::showToast(const std::wstring& message) {
     invalidate();
 }
 
+namespace {
+struct RecordStep { const wchar_t* text; ULONGLONG ms; };
+constexpr RecordStep kRecordSteps[] = {
+    {L"Get ready: hold both Joy-Cons like remotes, elbows bent.", 4000},
+    {L"Hold both still.", 4000},
+    {L"RIGHT hand: hold ZR and push back, let go and reach forward. Keep going, fast!", 6000},
+    {L"LEFT hand: the same with ZL. Fast!", 6000},
+    {L"BOTH hands: big fast Gorilla Tag strokes.", 6000},
+    {L"Keep your arms still and only twist your wrists.", 5000},
+    {L"Punch straight forward and pull back.", 5000},
+};
+constexpr ULONGLONG kRecordMs = [] {
+    ULONGLONG sum = 0;
+    for (const RecordStep& s : kRecordSteps) sum += s.ms;
+    return sum;
+}();
+}  // namespace
+
+std::wstring Launcher::recordPrompt() const {
+    ULONGLONG at = GetTickCount64() - recordStart_;
+    for (const RecordStep& s : kRecordSteps) {
+        if (at < s.ms) return std::wstring(s.text) + L"  (" + std::to_wstring((s.ms - at) / 1000 + 1) + L")";
+        at -= s.ms;
+    }
+    return L"Done.";
+}
+
+void Launcher::toggleRecording() {
+    if (recordStart_) {
+        joycons_.stopRecording();
+        recordStart_ = 0;
+        showToast(L"Recording stopped, nothing saved.");
+        return;
+    }
+    if (!joycons_.state(0).connected && !joycons_.state(1).connected) {
+        showToast(L"Connect your Joy-Cons first, then record.");
+        return;
+    }
+    joycons_.startRecording();
+    recordStart_ = GetTickCount64();
+}
+
+// Saved as text (one report a line, in hex) so it can be shared anywhere.
+void Launcher::finishRecording() {
+    recordStart_ = 0;
+    const std::vector<uint8_t> data = joycons_.stopRecording();
+    constexpr size_t kHeader = 8, kEntry = 54;
+    std::string out = "Parallax Joy-Con recording 1\nsteps_ms";
+    for (const RecordStep& s : kRecordSteps) out += ' ' + std::to_string(s.ms);
+    out += '\n';
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (size_t p = kHeader; p + kEntry <= data.size(); p += kEntry) {
+        for (size_t i = 0; i < kEntry; ++i) out += kHex[data[p + i] >> 4], out += kHex[data[p + i] & 15];
+        out += '\n';
+    }
+    PWSTR dl = nullptr;
+    std::wstring name = L"joycon-recording.txt";
+    bool ok = false;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &dl))) {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        wchar_t b[64];
+        swprintf(b, 64, L"joycon-recording-%02d%02d-%02d%02d%02d.txt", t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+        name = b;
+        HANDLE f = CreateFileW((std::wstring(dl) + L"\\" + name).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f != INVALID_HANDLE_VALUE) {
+            DWORD wrote = 0;
+            ok = WriteFile(f, out.data(), DWORD(out.size()), &wrote, nullptr) && wrote == out.size();
+            CloseHandle(f);
+        }
+    }
+    CoTaskMemFree(dl);
+    showToast(ok ? L"Saved in Downloads: " + name : std::wstring(L"Couldn't save the recording in Downloads."));
+}
+
 void Launcher::tick() {
     if (!toast_.empty() && GetTickCount64() >= toastUntil_) toast_.clear();
     if (quickState_ && !quickBusy_) quickStep();
+    if (recordStart_ && GetTickCount64() >= recordStart_ + kRecordMs) finishRecording();
     if (GetTickCount64() - lastGorillaCheck_ >= 2000) updateGorillaMode();
     if (const bool want = micOverlay_ && vr_.running(); want != micShown_) {
         mic_.show(want);
@@ -2107,7 +2190,7 @@ void Launcher::drawVr(float x0, float w, float h) {
     // 5. Motion controllers: Joy-Cons or PS4 controllers.
     {
         const bool ps4 = joycons_.kind() == JoyCons::kKindPs4;
-        D2D1_RECT_F c5 = rect(x0, top + y, x0 + w, top + y + 196);
+        D2D1_RECT_F c5 = rect(x0, top + y, x0 + w, top + y + (ps4 ? 196 : 240));
         fill(c5, kPanel, 14);
         const JoyCons::State L = joycons_.state(0), R = joycons_.state(1);
         const bool any = L.connected || R.connected;
@@ -2130,7 +2213,9 @@ void Launcher::drawVr(float x0, float w, float h) {
         text(ps4 ? line(L"Left hand (green light)", L) + L"\n" + line(L"Right hand (magenta light)", R)
                  : line(L"Left Joy-Con", L) + L"\n" + line(L"Right Joy-Con", R),
              rect(c5.left + 26, c5.top + 54, c5.right - 220, c5.top + 98), fSmallWrap_, any ? kInk : kMuted);
-        text(ps4 ? L"Plug them in by USB, or pair: hold Share + PS until the light flashes, then Windows Settings > "
+        if (recordStart_ && !ps4)
+            text(recordPrompt(), rect(c5.left + 26, c5.top + 104, c5.right - 220, c5.bottom - 10), fHeadingWrap_, kInk);
+        else text(ps4 ? L"Plug them in by USB, or pair: hold Share + PS until the light flashes, then Windows Settings > "
                    L"Bluetooth > Add device. Close DS4Windows, and turn off Steam's PlayStation controller support "
                    L"(Steam > Settings > Controller) if they don't show up. Hold each like a remote, light bar "
                    L"facing the screen. Webcam hands on: the camera follows the lights, so moving a pad moves its hand. R2/L2 trigger, R1/L1 grip, Cross and "
@@ -2138,16 +2223,21 @@ void Launcher::drawVr(float x0, float w, float h) {
                    L"swaps hands, Circle/Square tilt the laser, D-pad down/up lowers/raises the arms. Gorilla Tag mode: R2/L2 grab, and a hand only touches the "
                    L"ground while you hold its trigger."
                  : L"Pair each one in Windows Settings > Bluetooth > Add device (hold the small button on its side "
-                   L"rail until the lights run). Motion tracking is removed while it's rebuilt: for now Joy-Cons are "
-                   L"buttons and sticks only, and the touchpad or webcam moves your hands. ZL/ZR trigger, L/R grip, left "
-                   L"stick moves, right stick turns and looks, Home = game menu. Gorilla Tag mode: ZR/ZL grab.",
+                   L"rail until the lights run). Hold them like remotes, top end forward, and swing your arms: your hands "
+                   L"move as far as yours do, turning only turns them, and they rest at your sides. ZL/ZR trigger, "
+                   L"L/R grip, left stick moves, right stick turns and looks, Home = game menu (hold: recentre), "
+                   L"Capture recentres, SR/SL laser up/down, left D-pad down/right: arms lower/higher. Gorilla Tag "
+                   L"mode: hold ZR/ZL and pull back to push off. Record motion: 36 s, so the tracking can be tuned to you.",
              rect(c5.left + 26, c5.top + 100, c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
         button(rect(c5.right - 196, c5.top + 56, c5.right - 24, c5.top + 92), L"Recenter", IdJoyRecenter, false);
         wchar_t jaim[64];
         swprintf(jaim, 64, L"Laser angle %d\u00B0", vr_.joyAim());
         button(rect(c5.right - 196, c5.top + 100, c5.right - 24, c5.top + 136), jaim, IdJoyAim, false);
         button(rect(c5.right - 196, c5.top + 144, c5.right - 24, c5.top + 180), L"Settings\u2026", IdJoySettings, false);
-        y += 208;
+        if (!ps4)
+            button(rect(c5.right - 196, c5.top + 188, c5.right - 24, c5.top + 224),
+                   recordStart_ ? L"Stop recording" : L"Record motion", IdJoyRecord, recordStart_ != 0);
+        y += ps4 ? 208 : 252;
     }
 
     // Keys, and a fair-play note.

@@ -484,7 +484,7 @@ over. Joy-Cons with webcam hands get the seen hand's position the same way. In G
 mode the camera-placed hand stays 8 cm above the ground unless its trigger is held.
 lt2.cpp checks it end to end.
 
-## Joy-Con tracking, second try (planned; not built)
+## Joy-Con tracking, second try (first version built in v0.9.0)
 
 Removed after v0.8.17 at the user's request: Joy-Con motion decoding, stored calibration,
 auto-centre, inverts, laser nudges, and rotation-to-arm mapping. Joy-Cons are buttons and
@@ -511,3 +511,20 @@ tilt error that changes during the swing.
 5. Replay the recordings through row.cpp (the game's movement rules) and pass before release:
    stroke direction within 20 degrees, length within 25%, twist-only moves the hand < 5 cm,
    no backward launches.
+
+v0.9.0 builds 1-4 (swing.h/.cpp, the Joy-Con branch in vrcontrol.cpp, the Record motion
+button). Step 5 waits for a real recording; everything so far is simulated.
+- SwingTracker: gravity out with the fused orientation, integrate, stop when still (70 ms
+  window; 150 ms longer while moving or pushed), leftover acceleration re-learnt (1.5 s),
+  speed fades (0.8 s), pushes under 0.6 m/s^2 ignored. Levelling is 10x gentler while
+  moving: at full strength it turned slow pushes into tilts and lost them.
+- Simulated (gen_swing.py, swing_test.cpp; arm and wrist move separately): non-stop 0.25 s
+  strokes 85-108% of true length, direction off 4-8 degrees typically, 19 at worst 10%;
+  single 0.3 s pushes 69-85%; slow 0.8 s pushes unreliable (4-80%); violent wrist twisting
+  strays 10-22 cm (goal was 5); still hands 1-3 cm.
+- End to end (vc_swing.cpp, the game's rules): 12 s of strokes went 30-34 m, within 7
+  degrees of straight ahead, no backward speed, up at most 0.31 m/s.
+- Copies that ignore the +-16 g command are detected from gravity.
+- Hands of every controller now update every ~5 ms (were 16 ms: GetTickCount64).
+- Recording file: header line, steps_ms line, then one report a line in hex: u32 LE
+  microseconds, u8 side, 49 bytes.

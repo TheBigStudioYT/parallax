@@ -80,6 +80,9 @@ zip).
   when you push, and launches are gentler.
 - **Mic overlay** (v0.8.14): a mic button and a level meter in the top-right corner while
   the controls are on. Click it or press Ctrl+M to mute / unmute your mic for voice chat.
+- **Joy-Con swings** (v0.9.0): your hands move as far as the Joy-Cons feel your arms move,
+  and turning a Joy-Con only turns the hand. Best with fast swings. **Record motion** saves
+  36 s of your movement to Downloads, for tuning.
 - **Controllers + webcam** (v0.8.17): turn on Webcam hands too and the camera places each
   hand (it follows a PS4's light bar, or your seen hand), while the controller turns it.
 - **Gorilla Tag arms** (v0.8.16): controller centred = hands at your sides. Tip it forward

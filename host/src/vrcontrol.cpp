@@ -10,6 +10,10 @@ extern "C" {
 #include <cstring>
 
 namespace {
+// Joy-Cons: measured swings come out a little short (tools/joycon_sim), and people swing less
+// far sitting at a desk than in a headset.
+constexpr float kSwingGain = 1.4f;
+
 
 constexpr USHORT kPageGeneric = 0x01, kPageDigitizer = 0x0D;
 constexpr USHORT kUsageX = 0x30, kUsageY = 0x31;
@@ -261,7 +265,7 @@ void VrControl::loop() {
     float yaw = 0, pitch = 0;
     float hand[2][3] = {{-0.25f, 0.75f, -0.35f}, {0.25f, 0.75f, -0.35f}};
     std::map<ULONG, Contact> lastContacts;
-    ULONGLONG last = GetTickCount64();
+    double lastTime = JoyCons::nowSeconds();
     const float headHeight = 1.1f;
     float aimYaw = 0, aimPitch = 0;  // aim mode's turn of the right hand's laser
     bool wasAiming = false;
@@ -291,6 +295,15 @@ void VrControl::loop() {
     bool gtWall[2] = {false, false};     // pressed while reaching up: a wall, not the ground
     float gtReachMin[2] = {9, 9};        // pressed on the ground: furthest back the hand got
     ULONGLONG gtReleased[2] = {0, 0};    // when it was last pressed or let go  // the controllers' look sticks (last loop's)
+    struct Swing {                       // Joy-Cons: the hand's place, from its measured movement
+        bool started = false;
+        double last[3] = {};             // the controller's total movement last loop
+        float move[3] = {};              // from the resting pose (body space, metres)
+        float plantY = 0;                // height when the trigger was pressed
+        bool wall = false;               // pressed while reaching up: a wall, not the ground
+    } swing[2];
+    ULONGLONG homeDownAt = 0;            // right Joy-Con's Home: tap = game menu, hold = recentre
+    bool homeRecentred = false;
     Quat jcLastRaw[2] = {{1, 0, 0, 0}, {1, 0, 0, 0}};
     // Windows doesn't count Joy-Cons or the webcam as using the PC, so while you play with
     // them it keeps the screen saver, screen-off and sleep away itself.
@@ -299,8 +312,10 @@ void VrControl::loop() {
     while (running_) {
         Sleep(4);
         const ULONGLONG now = GetTickCount64();
-        const float dt = std::min(0.05f, float(now - last) / 1000.0f);
-        last = now;
+        // (GetTickCount64 only moves every 16 ms: hands stepping at that rate look choppy.)
+        const double nowTime = JoyCons::nowSeconds();
+        const float dt = std::clamp(float(nowTime - lastTime), 0.0005f, 0.05f);
+        lastTime = nowTime;
 
         std::map<ULONG, Contact> contacts;
         bool keys[256];
@@ -490,7 +505,7 @@ void VrControl::loop() {
         // Joy-Cons.
         JoyCons::State jc[2];
         bool jcHand[2] = {false, false};    // connected: buttons and sticks
-        bool jcMotion[2] = {false, false};  // its motion moves the hand too (PS4 only for now)
+        bool jcMotion[2] = {false, false};  // its motion moves the hand too
         Quat jcRot[2] = {{1, 0, 0, 0}, {1, 0, 0, 0}};
         const bool recenterAll = recenterRequested_.exchange(false);
         stickLook[0] = stickLook[1] = 0;
@@ -502,6 +517,7 @@ void VrControl::loop() {
                     for (int k = 0; k < 2; ++k) stickLook[k] = std::clamp(stickLook[k] + jc[h].look[k], -1.0f, 1.0f);
                 if (!jcHand[h]) {
                     jcCentered[h] = false;
+                    swing[h].started = false;
                     continue;
                 }
                 const uint32_t down = jc[h].buttons & ~jcLastButtons[h];
@@ -509,22 +525,29 @@ void VrControl::loop() {
                 // what Tab presses; the right one is SteamVR's own button).
                 if (jc[h].ps4 && (down & (JoyCons::kMinus | JoyCons::kPlus))) gameMenuUntil = now + 120;
                 jcLastButtons[h] = jc[h].buttons;
-                if (!jc[h].ps4) {
-                    // Joy-Cons: buttons and sticks only. Home opens the game's menu (like Tab).
-                    if (h == 1 && (down & JoyCons::kHome)) gameMenuUntil = now + 120;
-                    if (jc[h].buttons || jc[h].stick[0] || jc[h].stick[1] || jc[h].look[0] || jc[h].look[1]) lastActivity = now;
-                    continue;
-                }
                 jcMotion[h] = true;
                 const Quat raw = {jc[h].rot[0], jc[h].rot[1], jc[h].rot[2], jc[h].rot[3]};
-                // Recentre: the touchpad click / PS button, the launcher's button, or connecting.
-                const bool pressed = down & (h == 0 ? JoyCons::kCapture : JoyCons::kHome);
-                // Circle / Square nudge the laser angle.
+                // Recentre: Capture (left Joy-Con), holding Home (right Joy-Con), the PS4's
+                // touchpad click / PS button, the launcher's button, or connecting.
+                bool pressed = false;
+                if (h == 0 || jc[h].ps4) {
+                    pressed = down & (h == 0 ? JoyCons::kCapture : JoyCons::kHome);
+                } else {
+                    // Right Joy-Con Home: a tap opens the game's menu (like Tab).
+                    const bool homeHeld = jc[h].buttons & JoyCons::kHome;
+                    if (down & JoyCons::kHome) homeDownAt = now, homeRecentred = false;
+                    if (homeHeld && !homeRecentred && now - homeDownAt >= 800) pressed = homeRecentred = true;
+                    if (homeDownAt && !homeHeld) {
+                        if (!homeRecentred) gameMenuUntil = now + 120;
+                        homeDownAt = 0;
+                    }
+                }
+                // Circle / Square, or the Joy-Con side-rail buttons, nudge the laser angle.
                 if (down & (h == 0 ? JoyCons::kLSR : JoyCons::kRSR)) setJoyAim(joyAim_ + 5);
                 if (down & (h == 0 ? JoyCons::kLSL : JoyCons::kRSL)) setJoyAim(joyAim_ - 5);
-                // Arms lower / higher, 5 cm a press: D-pad down / up.
-                if (down & JoyCons::kArmDown) setArmDrop(armDrop_ + 0.05f);
-                if (down & JoyCons::kArmUp) setArmDrop(armDrop_ - 0.05f);
+                // Arms lower / higher, 5 cm a press: PS4 D-pad down / up, left Joy-Con down / right.
+                if (down & (JoyCons::kArmDown | (h == 0 ? JoyCons::kDown : 0))) setArmDrop(armDrop_ + 0.05f);
+                if (down & (JoyCons::kArmUp | (h == 0 ? JoyCons::kRight : 0))) setArmDrop(armDrop_ - 0.05f);
                 if (jc[h].epoch != jcEpoch[h]) jcCentered[h] = false, jcEpoch[h] = jc[h].epoch;
                 if (!jcCentered[h] || pressed || recenterAll) {
                     const float fwd[3] = {0, 0, -1};
@@ -533,6 +556,7 @@ void VrControl::loop() {
                     jcYaw[h] = -std::atan2(-f[0], -f[2]);  // turn its heading to straight ahead
                     jcCentered[h] = true;
                     jcAvgHeading[h] = 0;
+                    swing[h] = Swing{};
                 }
                 {
                     // Auto-centre. Nothing can check the heading (no compass), so it
@@ -577,6 +601,78 @@ void VrControl::loop() {
         }
 
         for (int h = 0; h < 2 && !slamming; ++h) {
+            if (jcMotion[h] && !jc[h].ps4) {
+                // Joy-Cons: the hand rests at your side, elbow bent, and moves as far as the
+                // Joy-Con's own sensors say your hand moved (swing.h). Turning the Joy-Con
+                // only turns the hand. When you stop, the hand eases back to rest.
+                Swing& w = swing[h];
+                const bool gorilla = gorilla_;
+                const bool pressing = jc[h].buttons & (h == 0 ? JoyCons::kZL : JoyCons::kZR);
+                const bool planted = gorilla && pressing;
+                const float scale = reach * mocapGain_ * (gorilla ? 1.15f : 1.0f);
+
+                // Movement since the last loop, carried on at the last speed between reports.
+                const float age = std::clamp(float(nowTime - jc[h].sampleTime), 0.0f, 0.03f);
+                float step[3], speed = 0, length = 0;
+                for (int i = 0; i < 3; ++i) {
+                    const double at = jc[h].travel[i] + double(jc[h].vel[i]) * age;
+                    step[i] = w.started ? float(at - w.last[i]) : 0.0f;
+                    w.last[i] = at;
+                    speed += jc[h].vel[i] * jc[h].vel[i];
+                    length += step[i] * step[i];
+                }
+                w.started = true;
+                speed = std::sqrt(speed);
+                if (length > 0.25f) step[0] = step[1] = step[2] = 0;  // the sensor restarted
+                float body[3];
+                rotate(yawQ(jcYaw[h]), step, body);
+
+                const float shoulderY = headHeight - 0.3f - armDrop_;
+                const float ground = headHeight - handDrop_ - armDrop_;
+                const float hover = ground + (gorilla ? 0.07f : -0.02f);
+                const float restY = std::max(shoulderY - 0.42f * scale, hover);
+                if (planted && !gtPressed[h]) {
+                    w.wall = w.move[1] > 0.2f * scale;
+                    w.plantY = w.move[1];
+                }
+                const bool onGround = planted && !w.wall;
+                for (int i = 0; i < 3; ++i) {
+                    float m = body[i] * kSwingGain * scale;
+                    if (onGround && i == 2) m = std::max(m, 0.0f);  // never slides forward: that throws you back
+                    w.move[i] += m;
+                }
+                if (!planted) {  // back to rest: slowly during a swing, sooner once it's over
+                    const float home = std::exp(-dt / (speed > 0.3f ? 2.5f : 0.7f));
+                    for (float& m : w.move) m *= home;
+                }
+                const float reached = std::hypot(w.move[0], w.move[1], w.move[2]), armLength = 0.75f * scale;
+                if (reached > armLength)
+                    for (float& m : w.move) m *= armLength / reached;
+
+                float y = std::max(restY + w.move[1], hover);
+                float forward = 0.10f - w.move[2];
+                if (planted && w.wall) {
+                    forward += 0.12f;  // into the wall in front
+                    y = restY + w.move[1];
+                } else if (planted) {
+                    // On the ground. Pushing down pushes you up; lifting well clear lets go.
+                    const float rise = w.move[1] - w.plantY;
+                    y = ground - 0.015f + (rise < 0 ? std::max(rise * 0.5f, -0.3f) : std::max(rise - 0.12f, 0.0f));
+                }
+                float target[3];
+                toWorld((h == 0 ? -0.22f : 0.22f) * scale + w.move[0], 0, -forward, target);
+                target[1] = y;
+                if (gtPressed[h] != pressing) gtReleased[h] = now;
+                gtPressed[h] = pressing;
+                // Quickly onto the ground, or the start of the push is lost in the air. It goes
+                // only 1.5 cm deep, so this doesn't throw you up. Off it at once too.
+                const bool easing = gorilla && now - gtReleased[h] < 250;
+                const float k = 1 - std::exp(-60.0f * dt);
+                const float ky = 1 - std::exp(-(easing ? 45.0f : 60.0f) * dt);
+                for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * (i == 1 ? ky : k);
+                resting[h] = false;
+                continue;
+            }
             if (jcMotion[h] && !camHand[h]) {
                 // The arm, like Gorilla Tag's own (GorillaLocomotion): a hand touching
                 // something moves you by exactly as much as it moves, the other way.

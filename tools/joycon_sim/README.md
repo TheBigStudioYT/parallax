@@ -19,3 +19,7 @@ Bluetooth 0x11 reports at 250 Hz (2% lost) and a 0x05 calibration report (`out.b
 
 `feas.py`: can a Joy-Con's accelerometer measure one stroke? (the idea behind the new
 tracking in PLAN.md). `nomove.cpp`: Joy-Cons give buttons and sticks but no motion.
+
+Joy-Con swings (v0.9.0): `gen_swing.py` makes sessions where the arm moves and the wrist
+turns separately; `swing_test.cpp` compares each stroke with the truth; `vc_swing.cpp` plays
+them through `VrControl` and a copy of the game's movement rules in real time.

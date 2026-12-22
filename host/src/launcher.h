@@ -61,7 +61,7 @@ private:
         IdPlayAction, IdPlayStop, IdPlayBack,
         IdNavVr, IdVrDriver, IdVrToggle, IdVrLook, IdVrReach, IdVrAim, IdVrDrop,
         IdCamToggle, IdCamPick, IdCamGain, IdCamFlip, IdCamSharp, IdJoyRecenter, IdJoyAim, IdJoySettings, IdJoyKind,
-        IdQuickStart, IdRestart, IdUpdate, IdGorilla, IdMicOverlay,
+        IdQuickStart, IdRestart, IdUpdate, IdGorilla, IdMicOverlay, IdJoyRecord,
         IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
         IdApp = 1000,  // IdApp + index into apps_
@@ -190,6 +190,7 @@ private:
     IDWriteTextFormat* fBodyRight_ = nullptr;
     IDWriteTextFormat* fSmall_ = nullptr;
     IDWriteTextFormat* fSmallWrap_ = nullptr;
+    IDWriteTextFormat* fHeadingWrap_ = nullptr;
     IDWriteTextFormat* fLetter_ = nullptr;
     IDWriteTextFormat* fPlus_ = nullptr;
     std::vector<IDWriteTextFormat*> formats_;
@@ -230,6 +231,11 @@ private:
     bool gorillaRunning_ = false;
     ULONGLONG lastGorillaCheck_ = 0;
     void updateGorillaMode();
+    // Records about 30 s of Joy-Con motion, telling you what to do, into Downloads.
+    ULONGLONG recordStart_ = 0;  // 0 = not recording
+    void toggleRecording();
+    void finishRecording();
+    std::wstring recordPrompt() const;
     MicOverlay mic_;            // mic button + level, in the corner while you play
     bool micOverlay_ = true;    // the setting
     bool micShown_ = false;

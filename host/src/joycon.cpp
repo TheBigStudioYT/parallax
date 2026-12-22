@@ -8,13 +8,16 @@ extern "C" {
 }
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <utility>
 
 namespace {
 
 constexpr USHORT kNintendo = 0x057E, kJoyConL = 0x2006, kJoyConR = 0x2007;
 // Sony: DualShock 4 (first and second model) and its USB wireless adapter.
 constexpr USHORT kSony = 0x054C, kDs4A = 0x05C4, kDs4B = 0x09CC, kDs4Dongle = 0x0BA0;
+constexpr float kMovingLevel = 0.1f;  // Joy-Cons: how firmly to level while moving (1 = as when still)
 constexpr float kDegToRad = 3.14159265f / 180.0f;
 
 int16_t le16(const uint8_t* p) { return int16_t(uint16_t(p[0] | (p[1] << 8))); }
@@ -44,6 +47,14 @@ void cross(const float a[3], const float b[3], float out[3]) {
     std::memcpy(out, r, sizeof(r));
 }
 
+// The Joy-Con's sensor axes -> controller axes (x right, y up, z back, held like a remote:
+// top end forward, buttons up). Sensor X runs toward its top (shoulder button) end; Z
+// leaves the button face on the left Joy-Con and the back on the right one.
+void toController(int side, const float s[3], float c[3]) {
+    if (side == 0) c[0] = -s[1], c[1] = s[2], c[2] = -s[0];
+    else c[0] = s[1], c[1] = -s[2], c[2] = -s[0];
+}
+
 }  // namespace
 
 struct JoyCons::Device {
@@ -62,7 +73,7 @@ struct JoyCons::Device {
 
 // One motion sample, already in controller axes (x right, y up, z back): accelerometer in
 // g, gyro in degrees a second (offset not yet removed). Shared by Joy-Cons and PS4 pads.
-void JoyCons::fuse(Fusion& f, const float accRaw[3], const float gyroRaw[3], float dt) {
+void JoyCons::fuse(Fusion& f, const float accRaw[3], const float gyroRaw[3], float dt, float levelling) {
     {
 
         // Gyro offset. "Still" means the reading barely changes (not that it's near zero:
@@ -133,7 +144,7 @@ void JoyCons::fuse(Fusion& f, const float accRaw[3], const float gyroRaw[3], flo
         // (Gains tuned on simulated 60 s sessions: kp 3, ki 0.02.)
         const float trust = std::clamp(1.0f - 10.0f * std::fabs(accLen - 1.0f), 0.0f, 1.0f) *
                             std::clamp(1.0f - rate / 4.0f, 0.0f, 1.0f);
-        const float kp = 3.0f * trust, ki = 0.02f * trust;
+        const float kp = 3.0f * trust * levelling, ki = 0.02f * trust * levelling;
         for (int i = 0; i < 3; ++i)
             f.integral[i] = std::clamp(f.integral[i] + ki * err[i] * dt, -0.1f, 0.1f);  // at most ~6 dps
         const float w[3] = {gyro[0] + kp * err[0] + f.integral[0], gyro[1] + kp * err[1] + f.integral[1],
@@ -146,7 +157,69 @@ void JoyCons::fuse(Fusion& f, const float accRaw[3], const float gyroRaw[3], flo
     }
 }
 
+void JoyCons::setCalibration(int side, const uint8_t* c, bool user) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Fusion& f = fusion_[side & 1];
+    if (f.haveUserCalibration && !user) return;  // the user's own calibration wins
+    float origin[3], scale[3], accScale[3];
+    for (int i = 0; i < 3; ++i) {
+        const int accSpan = le16(c + 6 + 2 * i) - le16(c + 2 * i);  // 4 g, at +-8 g
+        accScale[i] = accSpan > 14000 && accSpan < 19000 ? 4.0f / float(accSpan) : 1 / 4096.0f;
+        const int zero = le16(c + 12 + 2 * i), span = le16(c + 18 + 2 * i) - zero;
+        if (span < 5000 || span > 25000 || zero < -2000 || zero > 2000) return;  // blank / broken
+        origin[i] = float(zero);
+        scale[i] = 936.0f / float(span);  // degrees a second per count (+-2000 range)
+    }
+    std::copy(origin, origin + 3, f.gyroOrigin);
+    std::copy(scale, scale + 3, f.gyroScale);
+    std::copy(accScale, accScale + 3, f.jcAccScale);
+    f.haveCalibration = true;
+    f.haveUserCalibration |= user;
+    if (!f.tableLearnt) {  // the stored zero point beats a guess made while held
+        for (float& b : f.bias) b = 0;
+        for (float& v : f.integral) v = 0;
+        f.biasLearnt = true;
+    }
+}
+
+bool JoyCons::hasCalibration(int side) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fusion_[side & 1].haveCalibration;
+}
+
+double JoyCons::nowSeconds() {
+    static const double period = [] {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        return 1.0 / double(f.QuadPart);
+    }();
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return double(t.QuadPart) * period;
+}
+
+void JoyCons::startRecording() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    record_ = {'P', 'J', 'C', 'R', 1, 0, 0, 0};
+    record_.reserve(400000);  // 30 s of both
+    recordStart_ = nowSeconds();
+    recording_ = true;
+}
+
+std::vector<uint8_t> JoyCons::stopRecording() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    recording_ = false;
+    return std::exchange(record_, {});
+}
+
 void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
+    // A reply to "read SPI flash" (0x10): address at 15..18, length 19, data from 20.
+    if (n >= 46 && d[0] == 0x21 && d[14] == 0x10 && (d[13] & 0x80)) {
+        const uint32_t addr = d[15] | (d[16] << 8) | (d[17] << 16) | (uint32_t(d[18]) << 24);
+        if (addr == 0x6020 && d[19] >= 24) setCalibration(side, d + 20, false);
+        if (addr == 0x8026 && d[19] >= 26 && d[20] == 0xB2 && d[21] == 0xA1) setCalibration(side, d + 22, true);
+        return;
+    }
     if (n < 49 || d[0] != 0x30) return;
     std::lock_guard<std::mutex> lock(mutex_);
     State& st = states_[side];
@@ -164,6 +237,45 @@ void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
     st.look[0] = side == 1 ? v[0] : 0;
     st.look[1] = side == 1 ? v[1] : 0;
 
+    if (recording_) {
+        const uint32_t us = uint32_t((nowSeconds() - recordStart_) * 1e6);
+        for (int i = 0; i < 4; ++i) record_.push_back(uint8_t(us >> (8 * i)));
+        record_.push_back(uint8_t(side));
+        record_.insert(record_.end(), d, d + 49);
+    }
+
+    Fusion& f = fusion_[side];
+    for (int k = 0; k < 3; ++k) {  // three samples, 5 ms apart
+        const uint8_t* m = d + 13 + k * 12;
+        float accRaw[3], gyroRaw[3], acc[3], gyro[3];
+        for (int i = 0; i < 3; ++i) {
+            accRaw[i] = le16(m + 2 * i) * f.jcAccScale[i] * f.accRange;
+            gyroRaw[i] = (le16(m + 6 + 2 * i) - f.gyroOrigin[i]) * f.gyroScale[i];
+        }
+        toController(side, accRaw, acc);
+        toController(side, gyroRaw, gyro);
+        {  // Half a second of about 2 g (or half) without turning: that's gravity, misread.
+            const float g = std::sqrt(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]);
+            const bool turning = std::fabs(gyro[0]) + std::fabs(gyro[1]) + std::fabs(gyro[2]) > 90.0f;
+            f.rangeVotes = turning ? 0 : g > 1.6f && g < 2.4f ? std::max(f.rangeVotes, 0) + 1
+                                       : g > 0.4f && g < 0.6f ? std::min(f.rangeVotes, 0) - 1 : 0;
+            if (std::abs(f.rangeVotes) > 100) {
+                f.accRange = f.rangeVotes > 0 ? 1.0f : 2.0f;
+                f.rangeVotes = 0;
+                f.started = false;
+                f.swing.reset();
+            }
+        }
+        // A slow push looks like a tilt to the accelerometer; levelling firmly while the
+        // hand moves would turn the push into a tilt and lose it.
+        fuse(f, acc, gyro, 0.005f, f.swing.still() ? 1.0f : kMovingLevel);
+        for (int i = 0; i < 3; ++i) gyro[i] -= f.bias[i];
+        f.swing.update(acc, gyro, f.q, 0.005f);
+    }
+    std::memcpy(st.rot, f.q, sizeof(st.rot));
+    std::copy(f.swing.travel().begin(), f.swing.travel().end(), st.travel);
+    std::copy(f.swing.velocity().begin(), f.swing.velocity().end(), st.vel);
+    st.sampleTime = nowSeconds();
 }
 
 // --- the devices ----------------------------------------------------------------------
@@ -202,11 +314,21 @@ void subcommand(HANDLE h, USHORT outLen, uint8_t& counter, uint8_t cmd, const st
 
 void JoyCons::readLoop(Device* d) {
     auto setup = [&] {
-        subcommand(d->handle, d->outLen, d->counter, 0x40, {0x00});  // motion sensor off (not used for now)
+        subcommand(d->handle, d->outLen, d->counter, 0x40, {0x01});  // motion sensor on
+        subcommand(d->handle, d->outLen, d->counter, 0x41, {0x03, 0x03, 0x01, 0x01});  // gyro 2000 dps, accelerometer 16 g
         subcommand(d->handle, d->outLen, d->counter, 0x03, {0x30});  // full 60 Hz reports
         subcommand(d->handle, d->outLen, d->counter, 0x30, {uint8_t(d->side == 0 ? 0x01 : 0x08)});  // a player light
     };
     setup();
+    // Ask for the stored calibration: factory (0x6020, 24 bytes) and the user's (0x8026:
+    // a 2-byte "is set" mark, then 24 bytes). Asked again until the answer comes.
+    auto askCalibration = [&] {
+        subcommand(d->handle, d->outLen, d->counter, 0x10, {0x20, 0x60, 0x00, 0x00, 24});
+        subcommand(d->handle, d->outLen, d->counter, 0x10, {0x26, 0x80, 0x00, 0x00, 26});
+    };
+    askCalibration();
+    int calTries = 1;
+    ULONGLONG lastAsk = GetTickCount64();
     std::vector<uint8_t> buf(std::max<USHORT>(d->inLen, 64));
     OVERLAPPED ov{};
     ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -223,6 +345,8 @@ void JoyCons::readLoop(Device* d) {
             if (buf[0] == 0x30) {
                 handleReport(d->side, buf.data(), got);
                 lastFull = lastReport = GetTickCount64();
+            } else if (buf[0] == 0x21) {
+                handleReport(d->side, buf.data(), got);  // subcommand replies (calibration)
             }
         } else {
             break;
@@ -230,6 +354,11 @@ void JoyCons::readLoop(Device* d) {
         // Silent for 4 s even after asking again (a Bluetooth hiccup can leave the
         // connection open but dead): close it, and the scanner opens it afresh.
         if (GetTickCount64() - lastReport > 4000) break;
+        if (calTries < 5 && !hasCalibration(d->side) && GetTickCount64() - lastAsk > 1500) {
+            askCalibration();
+            ++calTries;
+            lastAsk = GetTickCount64();
+        }
         // Not in full report mode (just connected, or another app changed it): ask again.
         if (GetTickCount64() - lastFull > 1500) {
             setup();
@@ -364,7 +493,7 @@ void JoyCons::handlePs4Report(int side, const uint8_t* d, size_t n, bool bt) {
         gyro[i] = (le16(c + 12 + 2 * i) - f.gyroOrigin[i]) * f.gyroScale[i];
         acc[i] = (le16(c + 18 + 2 * i) - f.accOrigin[i]) * f.accScale[i];
     }
-    fuse(f, acc, gyro, dt);
+    fuse(f, acc, gyro, dt, 1.0f);
     std::memcpy(st.rot, f.q, sizeof(st.rot));
 }
 

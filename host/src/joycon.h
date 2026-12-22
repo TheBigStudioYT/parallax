@@ -1,11 +1,11 @@
-// Motion controllers read over HID: Nintendo Switch Joy-Cons (buttons and sticks only; their
-// motion tracking was removed to be redesigned, see PLAN.md) and PS4 controllers (buttons,
-// sticks and orientation).
+// Motion controllers read over HID: Nintendo Switch Joy-Cons and PS4 controllers.
 //
 // Joy-Con protocol: the community's notes (dekuNukem/Nintendo_Switch_Reverse_Engineering).
-// Each is switched to its full 60 Hz report (subcommand 0x03, 0x30). PS4 orientation comes
-// from the gyro, kept level by the accelerometer (a Mahony filter); its heading drifts
-// slowly, so VrControl recentres it.
+// Each is switched to its full 60 Hz report (subcommand 0x03, 0x30) with the motion sensor
+// on (0x40, 1) at +-16 g (0x41); a report carries three motion samples 5 ms apart.
+// Orientation comes from the gyro, kept level by the accelerometer (a Mahony filter); its
+// heading drifts slowly, so VrControl recentres it. For Joy-Cons, SwingTracker also
+// measures how the hand moves.
 #pragma once
 
 #include <windows.h>
@@ -15,6 +15,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "swing.h"
 
 class JoyCons {
 public:
@@ -44,6 +46,10 @@ public:
         float rot[4] = {1, 0, 0, 0};
         int battery = 0;        // 0..4
         uint32_t epoch = 0;     // goes up when the orientation restarts (recentre then)
+        // Joy-Cons: how the hand moves, in the same world axes as `rot` (see swing.h).
+        float travel[3] = {};   // metres moved in all; use the change since last time
+        float vel[3] = {};      // metres a second
+        double sampleTime = 0;  // seconds (nowSeconds) of the last motion sample
         bool ps4 = false;       // a PS4 controller (DualShock 4) standing in for this hand
     };
 
@@ -65,6 +71,17 @@ public:
 
     // Feeds one raw input report to the reader for `side` (exposed for tests).
     void handleReport(int side, const uint8_t* data, size_t size);
+    // The Joy-Con's stored calibration (24 bytes: accelerometer zero and sensitivity, gyro
+    // zero and sensitivity, 3 x int16 each). `user` = recalibrated in the Switch's settings.
+    void setCalibration(int side, const uint8_t* cal24, bool user);
+    bool hasCalibration(int side);
+
+    // Recording: every Joy-Con report, with its time, for replaying in tests. File: "PJCR",
+    // u32 version, then per report u32 microseconds since the start, u8 side, 49 bytes.
+    void startRecording();
+    std::vector<uint8_t> stopRecording();
+    static double nowSeconds();  // high-resolution clock
+
     // PS4 controllers (DualShock 4, USB or Bluetooth): each one is a whole hand. Its
     // buttons are turned into the Joy-Con ones that hand uses (see ps4Buttons), so the
     // rest of the app treats it as a Joy-Con. `report` starts with its report ID.
@@ -118,8 +135,17 @@ private:
         int lastStamp = -1;
         uint32_t lastPs4Buttons = 0;
         StickCal sticks[2];  // Joy-Con: [0]; PS4: [0] left, [1] right
+        // Joy-Con accelerometer: g a count at +-8 g. Copies can ignore the +-16 g command, so
+        // which range is in use is read off gravity while it's held still.
+        float jcAccScale[3] = {1 / 4096.0f, 1 / 4096.0f, 1 / 4096.0f};
+        float accRange = 2;     // 2 = +-16 g, 1 = +-8 g
+        int rangeVotes = 0;
+        SwingTracker swing;
     } fusion_[2];
-    void fuse(Fusion& f, const float acc[3], const float gyro[3], float dt);
+    bool recording_ = false;
+    double recordStart_ = 0;
+    std::vector<uint8_t> record_;
+    void fuse(Fusion& f, const float acc[3], const float gyro[3], float dt, float levelling);
 
     std::mutex devicesMutex_;
     std::vector<Device*> devices_;
