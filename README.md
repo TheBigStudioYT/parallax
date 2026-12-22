@@ -75,6 +75,9 @@ zip).
 - **Arm lower offset** (v0.8.12): if your hands don't reach the ground, lower the arms:
   PS4 D-pad down / up (left Joy-Con D-pad down / right) moves them 5 cm, or type it in
   card 5's Settings.
+- **Arms and walking** (v0.8.13): arms bend at the elbow (hands at your sides when you
+  point down, reaching out when you point up), you move the way the controller points
+  when you push, and launches are gentler.
 - **Update** looks in your Downloads folder for the newest Parallax download
   (`parallax-host.zip`), and installs it and restarts if it's newer.
 

@@ -286,7 +286,7 @@ void VrControl::loop() {
     uint32_t jcLastButtons[2] = {0, 0};
     float stickLook[2] = {0, 0};
     bool gtPressed[2] = {false, false};  // Gorilla Tag: trigger held last loop
-    ULONGLONG gtReleased[2] = {0, 0};    // when it was let go  // the controllers' look sticks (last loop's)
+    ULONGLONG gtReleased[2] = {0, 0};    // when it was last pressed or let go  // the controllers' look sticks (last loop's)
     Quat jcLastRaw[2] = {{1, 0, 0, 0}, {1, 0, 0, 0}};
     // Windows doesn't count Joy-Cons or the webcam as using the PC, so while you play with
     // them it keeps the screen saver, screen-off and sleep away itself.
@@ -565,7 +565,9 @@ void VrControl::loop() {
 
         for (int h = 0; h < 2 && !slamming; ++h) {
             if (jcHand[h]) {
-                // An arm swung from the shoulder, pointing where the Joy-Con points.
+                // An arm with an elbow. Pointing down, the upper arm hangs at your side and
+                // the forearm follows the controller (hands by your sides, elbows bent);
+                // pointing up past level swings the upper arm up too, reaching out.
                 const float fwd[3] = {0, 0, -1};
                 float dir[3], shoulder[3];
                 rotate(jcRot[h], fwd, dir);
@@ -573,35 +575,48 @@ void VrControl::loop() {
                 const float drop = armDrop_;  // the arm lower offset
                 shoulder[1] = headHeight - 0.3f - drop;
                 const bool gorilla = gorilla_;
-                // Gorilla Tag: longer arms, so a swing of the controller moves the hand further.
-                const float arm = 0.7f * reach * mocapGain_ * (gorilla ? 1.45f : 1.0f);
+                // Gorilla Tag: a little longer, so a swing moves the hand further.
+                const float scale = reach * mocapGain_ * (gorilla ? 1.2f : 1.0f);
+                const float upper = 0.32f * scale, fore = 0.38f * scale;
+                const float pitchC = std::asin(std::clamp(dir[1], -1.0f, 1.0f));  // controller pitch
+                float e = std::clamp((pitchC + 0.26f) / 0.70f, 0.0f, 1.0f);       // -15 deg: 0, +25 deg: 1
+                e = e * e * (3 - 2 * e);
+                float ua[3] = {dir[0] * e, -(1 - e) + dir[1] * e, dir[2] * e};     // upper arm direction
+                const float ul = std::sqrt(ua[0] * ua[0] + ua[1] * ua[1] + ua[2] * ua[2]);
                 float target[3];
-                for (int i = 0; i < 3; ++i) target[i] = shoulder[i] + dir[i] * arm;
+                for (int i = 0; i < 3; ++i) target[i] = shoulder[i] + ua[i] / std::max(ul, 1e-4f) * upper + dir[i] * fore;
                 // Below the ground the hand slides back along it instead (walks you forward),
                 // as with webcam hands.
                 const float ground = headHeight - handDrop_ - drop;
                 const bool pressing = jc[h].buttons & (h == 0 ? JoyCons::kZL : JoyCons::kZR);
                 if (gorilla && !pressing) {
-                    // Not holding the trigger: the hand stays clear of the ground, so swinging
-                    // it back for the next stroke can't push you back where you came from.
-                    // Letting go mid-stroke lifts it fast: the game turns that into a launch.
-                    target[1] = std::max(target[1], ground + 0.12f);
+                    // Not holding the trigger: the hand stays just clear of the ground, so the
+                    // swing back for the next stroke can't push you back where you came from.
+                    target[1] = std::max(target[1], ground + 0.06f);
                 } else if (target[1] < ground && pitch < 0.3f) {
                     const float extra = ground - target[1];
-                    // Holding the trigger in Gorilla Tag: press into the ground a little more,
-                    // for a firmer push.
-                    target[1] = ground - (gorilla ? 0.08f : 0.04f);
-                    const float push = gorilla ? 1.3f : 1.0f;
-                    target[0] += sy * extra * push;  // backward is (sin yaw, 0, cos yaw)
-                    target[2] += cy * extra * push;
+                    target[1] = ground - (gorilla ? 0.03f : 0.04f);
+                    // Slide back opposite to where the controller points (flat on the
+                    // ground), so you go the way you point and push, not only the way you
+                    // look. Pointing nearly straight down has no clear way: use the view's.
+                    const float hx = dir[0], hz = dir[2], hl = std::sqrt(hx * hx + hz * hz);
+                    const float wgt = std::clamp(hl / 0.3f, 0.0f, 1.0f);
+                    float bx = (hl > 1e-4f ? -hx / hl : 0) * wgt + sy * (1 - wgt);
+                    float bz = (hl > 1e-4f ? -hz / hl : 0) * wgt + cy * (1 - wgt);
+                    const float bl = std::max(1e-4f, std::sqrt(bx * bx + bz * bz));
+                    target[0] += bx / bl * extra;
+                    target[2] += bz / bl * extra;
                 }
-                if (gtPressed[h] && !pressing) gtReleased[h] = now;
+                if (gtPressed[h] != pressing) gtReleased[h] = now;  // (press or let go)
                 gtPressed[h] = pressing;
                 const float k = std::min(1.0f, 80.0f * dt);
-                // Just let go in Gorilla Tag: lift at once, but bring the hand forward from
-                // where it pushed over about a third of a second, not in one jump.
-                const float kf = gorilla && !pressing && now - gtReleased[h] < 350 ? std::min(1.0f, 8.0f * dt) : k;
-                for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * (i == 1 ? k : kf);
+                // Gorilla Tag, just after pressing or letting go: ease onto / off the ground
+                // instead of in one jump. A hand slammed into the ground launches you up;
+                // one snapped forward on letting go launches you off sideways.
+                const bool easing = gorilla && now - gtReleased[h] < 300;
+                const float ky = easing ? std::min(1.0f, 18.0f * dt) : k;
+                const float kf = easing && !pressing ? std::min(1.0f, 8.0f * dt) : k;
+                for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * (i == 1 ? ky : kf);
                 resting[h] = false;
                 continue;
             }

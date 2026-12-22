@@ -428,3 +428,16 @@ offset (default 0.35 m) lowers the shoulders and that ground together: pressed h
 reach ~0.12 m with the head at 1.1 m (gt.cpp). Typed in Settings ([JoyCon]
 ArmLowerOffset) or nudged 5 cm a press in play: PS4 D-pad down / up, left Joy-Con D-pad
 down / right.
+
+v0.8.13: "I launch up, not where I want; arms always stick out; the main trouble is the
+direction I walk". (1) Arms have an elbow: upper arm 0.32 m, forearm 0.38 m (x reach x
+hand gain, x1.2 in Gorilla Tag). Pointing down the upper arm hangs and the forearm follows
+the controller (hands at your sides); pointing up past level (-15 to +25 degrees,
+smoothstep) swings the upper arm up too, reaching out (arm.cpp: -90 deg -> 0.05 m in
+front, 0 deg -> 0.66 m, +20 deg -> 0.85 m). (2) Launch: Gorilla Tag arms 1.2x (were
+1.45x), no extra push, presses only 3 cm into the ground, hovers 6 cm above it (was 12),
+and for 0.3 s after a press or release the hand eases down / up (down at ~2 m/s, not one
+jump) - a hand slammed into the ground was bouncing you upward. (3) Direction: a planted
+hand slides back opposite to where the controller points (flat), not opposite the view,
+so you go the way you point and push (dir.cpp: pointing 40 deg right, the hand slides
+back-left: you move forward-right); pointing nearly straight down falls back to the view.
