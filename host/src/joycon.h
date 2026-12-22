@@ -29,6 +29,8 @@ public:
         // Left Joy-Con
         kDown = 1u << 16, kUp = 1u << 17, kRight = 1u << 18, kLeft = 1u << 19, kLSR = 1u << 20,
         kLSL = 1u << 21, kL = 1u << 22, kZL = 1u << 23,
+        // PS4 D-pad (either hand): arms lower / higher.
+        kArmDown = 1u << 29, kArmUp = 1u << 30,
     };
 
     struct State {

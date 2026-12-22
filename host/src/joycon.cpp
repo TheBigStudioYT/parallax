@@ -338,6 +338,9 @@ uint32_t ps4Buttons(int side, const uint8_t* c) {
     set(b2 & 0x03, JoyCons::kCapture, JoyCons::kHome);                      // PS / touchpad click: recentre
     set(b0 & 0x40, JoyCons::kLSR, JoyCons::kRSR);                           // Circle: laser angle up
     set(b0 & 0x10, JoyCons::kLSL, JoyCons::kRSL);                           // Square: laser angle down
+    const int hat = b0 & 0x0F;                                                // D-pad: arms lower / higher
+    if (hat == 3 || hat == 4 || hat == 5) b |= JoyCons::kArmDown;
+    if (hat == 0 || hat == 1 || hat == 7) b |= JoyCons::kArmUp;
     return b;
 }
 

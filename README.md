@@ -72,6 +72,9 @@ zip).
 - **Gorilla Tag mode** (v0.8.11, card 5; on by itself while Gorilla Tag runs): the trigger
   (ZR/ZL, R2/L2) grabs with the whole hand, and a hand only touches the ground while you
   hold its trigger, so the swing back doesn't pull you back. Longer, bouncier strokes.
+- **Arm lower offset** (v0.8.12): if your hands don't reach the ground, lower the arms:
+  PS4 D-pad down / up (left Joy-Con D-pad down / right) moves them 5 cm, or type it in
+  card 5's Settings.
 - **Update** looks in your Downloads folder for the newest Parallax download
   (`parallax-host.zip`), and installs it and restarts if it's newer.
 

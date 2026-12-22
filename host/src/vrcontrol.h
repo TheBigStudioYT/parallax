@@ -66,6 +66,9 @@ public:
     // only touches the ground while its trigger is held (so the return swing doesn't drag
     // you back), and the arms move further. The launcher turns it on while the game runs.
     void setGorillaMode(bool on) { gorilla_ = on; }
+    // How much lower the motion-controller arms sit (shoulders and the ground they reach), m.
+    void setArmDrop(float m) { armDrop_ = std::clamp(m, 0.0f, 1.0f); }
+    float armDrop() const { return armDrop_; }
     bool gorillaMode() const { return gorilla_; }
     static constexpr int kJoyAimMin = -60, kJoyAimMax = 90;
     // How far below your head a hand goes when you touch its zone (metres). Games like
@@ -126,5 +129,6 @@ private:
     std::atomic<float> joyCenterTime_{6.0f}, joyCenterMax_{3.0f};
     std::atomic<bool> joyInvTurn_{false}, joyInvTilt_{false}, joyInvTwist_{false};
     std::atomic<bool> gorilla_{false};
+    std::atomic<float> armDrop_{0.35f};
     std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f}, aimTilt_{0.0f}, handDrop_{0.55f};
 };

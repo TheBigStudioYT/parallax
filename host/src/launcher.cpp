@@ -40,9 +40,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.8.11";
+const wchar_t* kVersion = L"v0.8.12";
 // Lets Update read the version of a downloaded copy.
-__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.8.11";
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.8.12";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -869,6 +869,7 @@ void Launcher::onCommand(int id, bool rightButton) {
     }
     case IdJoySettings:
         joySet_.laserAngle = vr_.joyAim();  // SR / SL may have changed it
+        joySet_.armDrop = vr_.armDrop();     // and the D-pad this
         if (editJoySettings(hwnd_, joySet_)) {
             applyJoySettings();
             saveSettings();
@@ -1246,6 +1247,7 @@ void Launcher::loadSettings() {
         joySet_.centerMax = std::clamp(readF(L"AutoCentreMaxSpeed", 3.0f), 0.0f, 180.0f);
         joySet_.laserAngle = vr_.joyAim();
         joySet_.deadZone = std::clamp(int(GetPrivateProfileIntW(L"JoyCon", L"StickDeadZone", 20, file.c_str())), 0, 60);
+        joySet_.armDrop = std::clamp(readF(L"ArmLowerOffset", 0.35f), 0.0f, 1.0f);
         // v0.8.6 fixed the turning directions themselves, so inverts ticked before then
         // (to work around them) would now reverse a correct Joy-Con: start them off.
         const bool fresh = GetPrivateProfileIntW(L"JoyCon", L"Motion", 0, file.c_str()) >= 2;
@@ -1265,6 +1267,7 @@ void Launcher::applyJoySettings() {
     vr_.setJoyAim(joySet_.laserAngle);
     vr_.setJoyInvert(joySet_.invTurn, joySet_.invTilt, joySet_.invTwist);
     joycons_.setDeadZone(joySet_.deadZone / 100.0f);
+    vr_.setArmDrop(joySet_.armDrop);
 }
 
 void Launcher::saveSettings() {
@@ -1288,6 +1291,9 @@ void Launcher::saveSettings() {
         for (const wchar_t* old : {L"AutoCenter", L"CenterTime", L"CenterMax"})  // older versions' keys
             WritePrivateProfileStringW(L"JoyCon", old, nullptr, file.c_str());
         WritePrivateProfileStringW(L"JoyCon", L"Motion", L"2", file.c_str());
+        joySet_.armDrop = vr_.armDrop();  // the D-pad may have changed it
+        swprintf(b, 32, L"%g", joySet_.armDrop);
+        WritePrivateProfileStringW(L"JoyCon", L"ArmLowerOffset", b, file.c_str());
         WritePrivateProfileStringW(L"JoyCon", L"StickDeadZone", std::to_wstring(joySet_.deadZone).c_str(), file.c_str());
         WritePrivateProfileStringW(L"JoyCon", L"InvertTurn", joySet_.invTurn ? L"1" : L"0", file.c_str());
         WritePrivateProfileStringW(L"JoyCon", L"InvertTilt", joySet_.invTilt ? L"1" : L"0", file.c_str());
@@ -2131,14 +2137,14 @@ void Launcher::drawVr(float x0, float w, float h) {
                    L"(Steam > Settings > Controller) if they don't show up. Hold each flat like a remote, light bar "
                    L"toward you: the laser comes out of the front (L2/R2) edge. R2/L2 trigger, R1/L1 grip, Cross and "
                    L"Triangle buttons, Options menu, right stick turns and looks, touchpad click recentres, Share "
-                   L"swaps hands, Circle/Square tilt the laser. Gorilla Tag mode: R2/L2 grab, and a hand only touches the "
+                   L"swaps hands, Circle/Square tilt the laser, D-pad down/up lowers/raises the arms. Gorilla Tag mode: R2/L2 grab, and a hand only touches the "
                    L"ground while you hold its trigger."
                  : L"Pair each one in Windows Settings > Bluetooth > Add device (hold the small button on its side "
                    L"rail until the lights run). Hold them like remotes: top end (ZL/ZR) forward, buttons up. The "
                    L"laser comes out of the top end: if it's off in game, tap SR (up) or SL (down) on the side rail "
                    L"until it lines up. Lay them down for a second now and then: they relearn their gyro. Settings: "
                    L"invert, auto-centre. ZL/ZR trigger, L/R grip, right stick turns and looks, Capture/Home "
-                   L"recentre. Gorilla Tag mode: ZR/ZL grab, a hand only touches the ground while its trigger is held.",
+                   L"recentre. Left D-pad down/right: arms lower/higher. Gorilla Tag mode: ZR/ZL grab, a hand only touches the ground while its trigger is held.",
              rect(c5.left + 26, c5.top + 100, c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
         button(rect(c5.right - 196, c5.top + 56, c5.right - 24, c5.top + 92), L"Recenter", IdJoyRecenter, false);
         wchar_t jaim[64];

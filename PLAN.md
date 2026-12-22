@@ -421,3 +421,10 @@ trigger (and L/R, L1/R1) grabs with the whole hand (grip + trigger). Arms 1.45x 
 (more movement per swing) and a 1.3x firmer push while pressing. Harness gt.cpp: normal
 mode keeps the hand at ground height on the return swing; Gorilla Tag mode lifts it to
 ground + 12 cm, and the pressed stroke is 1.24 m instead of 0.73 m.
+
+v0.8.12: "the hands don't touch the ground". Motion-controller arms had their ground 0.55
+m below the head (shoulders 0.3 below), well above Gorilla Tag's floor. New arm lower
+offset (default 0.35 m) lowers the shoulders and that ground together: pressed hands now
+reach ~0.12 m with the head at 1.1 m (gt.cpp). Typed in Settings ([JoyCon]
+ArmLowerOffset) or nudged 5 cm a press in play: PS4 D-pad down / up, left Joy-Con D-pad
+down / right.

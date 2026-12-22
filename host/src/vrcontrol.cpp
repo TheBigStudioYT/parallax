@@ -494,6 +494,9 @@ void VrControl::loop() {
                 // The side-rail buttons nudge the laser angle until it runs out of the top end.
                 if (down & (h == 0 ? JoyCons::kLSR : JoyCons::kRSR)) setJoyAim(joyAim_ + 5);
                 if (down & (h == 0 ? JoyCons::kLSL : JoyCons::kRSL)) setJoyAim(joyAim_ - 5);
+                // Arms lower / higher, 5 cm a press: PS4 D-pad down / up, left Joy-Con down / right.
+                if (down & (JoyCons::kArmDown | (h == 0 ? JoyCons::kDown : 0))) setArmDrop(armDrop_ + 0.05f);
+                if (down & (JoyCons::kArmUp | (h == 0 ? JoyCons::kRight : 0))) setArmDrop(armDrop_ - 0.05f);
                 if (jc[h].epoch != jcEpoch[h]) jcCentered[h] = false, jcEpoch[h] = jc[h].epoch;
                 if (!jcCentered[h] || pressed || recenterAll) {
                     const float fwd[3] = {0, 0, -1};
@@ -567,7 +570,8 @@ void VrControl::loop() {
                 float dir[3], shoulder[3];
                 rotate(jcRot[h], fwd, dir);
                 toWorld(h == 0 ? -0.2f : 0.2f, 0, -0.05f, shoulder);
-                shoulder[1] = headHeight - 0.3f;
+                const float drop = armDrop_;  // the arm lower offset
+                shoulder[1] = headHeight - 0.3f - drop;
                 const bool gorilla = gorilla_;
                 // Gorilla Tag: longer arms, so a swing of the controller moves the hand further.
                 const float arm = 0.7f * reach * mocapGain_ * (gorilla ? 1.45f : 1.0f);
@@ -575,7 +579,7 @@ void VrControl::loop() {
                 for (int i = 0; i < 3; ++i) target[i] = shoulder[i] + dir[i] * arm;
                 // Below the ground the hand slides back along it instead (walks you forward),
                 // as with webcam hands.
-                const float ground = headHeight - handDrop_;
+                const float ground = headHeight - handDrop_ - drop;
                 const bool pressing = jc[h].buttons & (h == 0 ? JoyCons::kZL : JoyCons::kZR);
                 if (gorilla && !pressing) {
                     // Not holding the trigger: the hand stays clear of the ground, so swinging
