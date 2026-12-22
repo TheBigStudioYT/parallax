@@ -67,7 +67,9 @@ zip).
 > in by USB or pair them over Bluetooth (hold Share + PS until the light flashes). Each one
 > is a hand: the first is left (teal light), the second right (coral); Share swaps them.
 > Hold each flat like a remote with the light bar toward you; R2/L2 trigger, R1/L1 grip,
-> Cross and Triangle buttons, Options menu, touchpad click recentres. Close DS4Windows, and
+> Cross and Triangle buttons, Options menu, touchpad click recentres. The left stick is
+> the hand's thumbstick; the **right stick turns and looks around** (on Joy-Cons too:
+> the right Joy-Con's stick). Close DS4Windows, and
 > turn off Steam's PlayStation controller support if they don't show up.
 
 Card 5 on the **Virtual headset** page uses Nintendo Switch Joy-Cons as VR controllers

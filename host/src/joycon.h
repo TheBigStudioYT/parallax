@@ -35,7 +35,8 @@ public:
         bool connected = false;
         ULONGLONG time = 0;     // GetTickCount64() of the last report
         uint32_t buttons = 0;
-        float stick[2] = {};    // -1..1, up = +y
+        float stick[2] = {};    // -1..1, up = +y: the hand's thumbstick in the game
+        float look[2] = {};     // -1..1: turns and tilts your view (right Joy-Con / PS4 right stick)
         // Orientation of the controller in the world (w, x, y, z): x right, y up, -z the
         // way the Joy-Con points when held like a remote (top end forward, buttons up).
         float rot[4] = {1, 0, 0, 0};

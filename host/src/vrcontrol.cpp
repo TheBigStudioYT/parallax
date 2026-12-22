@@ -284,6 +284,7 @@ void VrControl::loop() {
     uint32_t jcEpoch[2] = {0, 0};
     float jcAvgHeading[2] = {0, 0};   // each Joy-Con's heading, averaged over ~5 s (auto-centre)
     uint32_t jcLastButtons[2] = {0, 0};
+    float stickLook[2] = {0, 0};  // the controllers' look sticks (last loop's)
     Quat jcLastRaw[2] = {{1, 0, 0, 0}, {1, 0, 0, 0}};
     // Windows doesn't count Joy-Cons or the webcam as using the PC, so while you play with
     // them it keeps the screen saver, screen-off and sleep away itself.
@@ -340,6 +341,9 @@ void VrControl::loop() {
         if (keys[VK_RIGHT]) yaw -= 2.0f * look * dt;
         if (keys[VK_UP]) pitch += 1.5f * look * dt;
         if (keys[VK_DOWN]) pitch -= 1.5f * look * dt;
+        // The controllers' right stick: turn and look up / down (squared, for fine aiming).
+        yaw -= stickLook[0] * std::fabs(stickLook[0]) * 2.5f * look * dt;
+        pitch += stickLook[1] * std::fabs(stickLook[1]) * 1.5f * look * dt;
         pitch = std::clamp(pitch, -1.3f, 1.3f);
         if (!aiming && !clicking) lastContacts = contacts;
 
@@ -468,10 +472,13 @@ void VrControl::loop() {
         bool jcHand[2] = {false, false};
         Quat jcRot[2] = {{1, 0, 0, 0}, {1, 0, 0, 0}};
         const bool recenterAll = recenterRequested_.exchange(false);
+        stickLook[0] = stickLook[1] = 0;
         if (JoyCons* j = joycons_; j && j->running()) {
             for (int h = 0; h < 2; ++h) {
                 jc[h] = j->state(h);
                 jcHand[h] = jc[h].connected && jc[h].time + 300 > now;
+                if (jcHand[h])
+                    for (int k = 0; k < 2; ++k) stickLook[k] = std::clamp(stickLook[k] + jc[h].look[k], -1.0f, 1.0f);
                 if (!jcHand[h]) {
                     jcCentered[h] = false;
                     continue;
@@ -531,7 +538,7 @@ void VrControl::loop() {
                 // Playing? A button, the stick, or a turn of more than about 2 degrees.
                 const float dot = std::fabs(raw.w * jcLastRaw[h].w + raw.x * jcLastRaw[h].x +
                                             raw.y * jcLastRaw[h].y + raw.z * jcLastRaw[h].z);
-                if (dot < 0.99985f || jc[h].buttons || jc[h].stick[0] || jc[h].stick[1]) {
+                if (dot < 0.99985f || jc[h].buttons || jc[h].stick[0] || jc[h].stick[1] || jc[h].look[0] || jc[h].look[1]) {
                     lastActivity = now;
                     jcLastRaw[h] = raw;
                 }

@@ -384,3 +384,8 @@ click, PS / touchpad click recentre, Circle / Square laser angle. Simulated 60 s
 (gen_ds4.py: 250 Hz, 2% lost reports, offsets, scale error) end to end through VrControl:
 about 5.5 degrees mean direction error, worst ~13, turn and tilt the right way in 100% of
 moves. Not yet tried on real PS4 controllers.
+
+v0.8.8: the user's idea (tried and found easy): the right stick turns your view. PS4: left
+stick = the hand's thumbstick, right stick = look (either pad). Joy-Cons: the right
+Joy-Con's stick = look (no longer sent to the game). Same view turn as the arrow keys,
+squared for fine aiming, up to ~2.5 rad/s yaw and 1.5 rad/s pitch at full tilt.

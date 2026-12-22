@@ -206,8 +206,11 @@ void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
         if (std::fabs(f) < 0.12f) return 0.0f;  // dead zone
         return std::clamp(f, -1.0f, 1.0f);
     };
-    st.stick[0] = axis(sx);
-    st.stick[1] = axis(sy);
+    // The left Joy-Con's stick is that hand's thumbstick; the right one's turns your view.
+    st.stick[0] = side == 0 ? axis(sx) : 0;
+    st.stick[1] = side == 0 ? axis(sy) : 0;
+    st.look[0] = side == 1 ? axis(sx) : 0;
+    st.look[1] = side == 1 ? axis(sy) : 0;
 
     Fusion& f = fusion_[side];
     for (int k = 0; k < 3; ++k) {  // three samples, 5 ms apart
@@ -412,16 +415,16 @@ void JoyCons::handlePs4Report(int side, const uint8_t* d, size_t n, bool bt) {
     if (c[5] & 0x10) b |= kPs4Share;
     f.lastPs4Buttons = b;
     st.buttons = b & ~kPs4Share;
-    // Either stick (whichever is pushed further), up = +y.
+    // Left stick: this hand's thumbstick. Right stick: turns and tilts your view. Up = +y.
     auto axis = [](int v) {
         float f = (v - 128) / 110.0f;
         if (std::fabs(f) < 0.12f) return 0.0f;
         return std::clamp(f, -1.0f, 1.0f);
     };
-    const float lx = axis(c[0]), ly = -axis(c[1]), rx = axis(c[2]), ry = -axis(c[3]);
-    const bool useRight = rx * rx + ry * ry > lx * lx + ly * ly;
-    st.stick[0] = useRight ? rx : lx;
-    st.stick[1] = useRight ? ry : ly;
+    st.stick[0] = axis(c[0]);
+    st.stick[1] = -axis(c[1]);
+    st.look[0] = axis(c[2]);
+    st.look[1] = -axis(c[3]);
 
     // Motion: one sample a report (every 4 ms or so); time from the controller's clock.
     const int stamp = c[9] | (c[10] << 8);
