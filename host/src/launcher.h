@@ -23,7 +23,9 @@
 #include "quest.h"
 #include "scene.h"
 #include "vrcontrol.h"
+#include "gorillasim.h"
 #include "micoverlay.h"
+#include "posemap.h"
 
 class Launcher {
 public:
@@ -52,7 +54,7 @@ public:
     void invalidateFromWorker();
 
 private:
-    enum Page { PageLibrary, PageStore, PageSettings, PageImport, PagePlay, PageVr };
+    enum Page { PageLibrary, PageStore, PageSettings, PageImport, PagePlay, PageVr, PagePoses };
     enum Id {
         IdNone = 0,
         IdNavLibrary, IdNavStore, IdNavSettings, IdOpenFolder, IdAddApk,
@@ -62,6 +64,8 @@ private:
         IdNavVr, IdVrDriver, IdVrToggle, IdVrLook, IdVrReach, IdVrAim, IdVrDrop,
         IdCamToggle, IdCamPick, IdCamGain, IdCamFlip, IdCamSharp, IdJoyRecenter, IdJoyAim, IdJoySettings, IdJoyKind,
         IdQuickStart, IdRestart, IdUpdate, IdGorilla, IdMicOverlay, IdJoyRecord,
+        IdPoses, IdPosesUse, IdPoseBack, IdPoseNext, IdPoseRedo, IdPoseSkip, IdPoseSave, IdPoseReset, IdPoseReport,
+        IdPoseStep = 400,  // + PoseMap::Pose, or kPoses for the test space
         IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
         IdApp = 1000,  // IdApp + index into apps_
@@ -165,6 +169,7 @@ private:
     ID2D1Device* d2dDevice_ = nullptr;
     ID2D1DeviceContext* target_ = nullptr;
     ID2D1SolidColorBrush* brush_ = nullptr;
+    ID2D1StrokeStyle* round_ = nullptr;  // thick lines with round ends
 
     // size-dependent
     ID3D11Texture2D* backBuffer_ = nullptr;
@@ -236,6 +241,39 @@ private:
     void toggleRecording();
     void finishRecording();
     std::wstring recordPrompt() const;
+    // "My poses" (posepage.cpp): hold a pose for each direction, watch the gorilla do it,
+    // then try it in a small test space.
+    struct PoseSetup {
+        enum Phase { Show, Hold, Check };
+        bool open = false, startedVr = false, saved = false, changed = false;
+        int step = 0;  // PoseMap::Pose, or kPoses = the test space
+        Phase phase = Show;
+        double since = 0;      // when the phase began
+        double lastFrame = 0;  // camera frame last used
+        PoseMap map;
+        struct Seen { double at; PoseMap::Look look[2]; };
+        std::vector<Seen> recent, held;
+        double seenAt[2] = {-100, -100};
+        PoseMap::Look look[2]{};
+        std::wstring problem;   // why this pose won't work well
+        GorillaSim sim;
+        double lastStep = 0;
+        float farthest = 0;
+        std::string report;     // what the test space measured, to send when it feels wrong
+    } pose_;
+    PoseMap poses_;             // the saved ones
+    bool posesOn_ = false;
+    void openPoses();
+    void closePoses();
+    void leavePoses();
+    void poseCommand(int id);
+    void poseGoto(int step);
+    void updatePoses();
+    void drawPoses(float x0, float w, float h);
+    void drawCamera(const D2D1_RECT_F& view, bool groundLine);
+    void drawGorilla(const D2D1_RECT_F& view, const float hand[2][3], float ground, const float body[3],
+                     const bool touch[2], const float (*goal)[3], bool posts);
+    void savePoseReport();
     MicOverlay mic_;            // mic button + level, in the corner while you play
     bool micOverlay_ = true;    // the setting
     bool micShown_ = false;

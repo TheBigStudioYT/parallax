@@ -546,3 +546,19 @@ Webcam-only play was reported as tangled and jerky. Found and fixed:
   3 / 17), fast strokes 4 / 3 / 6, twisting 1 / 2 / 1. Game rules, both Joy-Cons, 19 s: 59 m,
   10 degrees off the pushed direction, never backward, arms never crossed.
 Tests: gen_fists.py + slot_test.cpp (tracker), cam_test.cpp (webcam and Joy-Cons), see.cpp.
+
+### v0.10.0: "My poses", and webcam hands that reach the ground
+Reported after v0.9.1: the preview tracks well, the game hands don't. Found:
+- Webcam hands touched down at the stand height (0.55 m below the head) without the arm lower
+  offset (0.35 m) the controllers got after "the hands don't touch the ground". By the game's
+  rules with the ground there, webcam-only walking moved 0 m; now 9-12 m in 10 s (simulated).
+- Without a trigger, a hand swinging forward low dragged the body back. Now a hand grabs the
+  ground only while it pulls back or pushes down.
+My poses (user's idea; posemap.h, posepage.cpp, gorillasim.h): hold a comfortable pose for rest,
+forward, back, left, right, up, down; what the camera sees becomes a blend of them (non-negative
+least squares with a small ridge, so it is smooth and unique). A gorilla shows each direction and
+then you; poses the camera can't tell apart are refused with a reason; a test space runs the
+game's movement rules; any pose can be redone. "Save a report" writes positions only, no pictures.
+Recenter = "I'm in my rest pose now". Joy-Cons use the blend for the webcam's part.
+Tests: cam_test walk / gorilla poses; mocap_fake.cpp replaces the webcam to click through the UI.
+Still no recording from a real setup.

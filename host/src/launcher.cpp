@@ -42,9 +42,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.9.1";
+const wchar_t* kVersion = L"v0.10.0";
 // Lets Update read the version of a downloaded copy.
-__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.9.1";
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.10.0";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -132,6 +132,8 @@ bool Launcher::init(HWND hwnd) {
                                  reinterpret_cast<void**>(&d2d_)))) return false;
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                    reinterpret_cast<IUnknown**>(&dwrite_)))) return false;
+    if (FAILED(d2d_->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND),
+                                       nullptr, 0, &round_))) return false;
     pickFontFamily();
 
     fLogo_       = makeFormat(22, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -328,6 +330,7 @@ void Launcher::shutdown() {
     if (worker_.joinable()) worker_.detach();
     releaseDeviceResources();
     for (auto*& f : formats_) release(f);
+    release(round_);
     release(dwrite_);
     release(d2d_);
 }
@@ -354,6 +357,7 @@ bool Launcher::animating() const {
         if (imp_.state == ImpDownloading || imp_.state == ImpImporting) return true;
     }
     if (page_ == PageVr && (vr_.running() || mocap_.running())) return true;  // the live views
+    if (page_ == PagePoses) return true;
     if (page_ == PagePlay) {
         std::lock_guard<std::mutex> lock(impMutex_);
         if (busy_) return true;
@@ -416,6 +420,7 @@ void Launcher::drawRoom() {
 void Launcher::paint() {
     if (!createDeviceResources() || !createSizeResources()) return;
 
+    if (pose_.open && page_ != PagePoses) closePoses();
     hits_.clear();
     if (roomVisible()) drawRoom();
 
@@ -446,6 +451,7 @@ void Launcher::paint() {
     else if (page_ == PageImport) drawImport(x0, contentW, h);
     else if (page_ == PagePlay) drawPlay(x0, contentW, h);
     else if (page_ == PageVr) drawVr(x0, contentW, h);
+    else if (page_ == PagePoses) drawPoses(x0, contentW, h);
     else drawSettings(x0, contentW, h);
     target_->PopAxisAlignedClip();
 
@@ -479,7 +485,8 @@ void Launcher::drawSidebar(float h) {
     float y = 96;
     for (const auto& item : items) {
         D2D1_RECT_F r = rect(12, y, kSidebarW - 12, y + 44);
-        bool selected = page_ == item.page || ((page_ == PageImport || page_ == PagePlay) && item.page == PageLibrary);
+        bool selected = page_ == item.page || ((page_ == PageImport || page_ == PagePlay) && item.page == PageLibrary) ||
+                        (page_ == PagePoses && item.page == PageVr);
         if (selected) fill(r, kPanel, 10);
         else if (hover_ == item.id) fill(r, kPanel, 10, 0.6f);
         if (selected) fill(rect(r.left + 14, r.top + 17, r.left + 24, r.top + 27), kTeal, 5);
@@ -723,6 +730,7 @@ void Launcher::wheel(int delta) {
 }
 
 void Launcher::onCommand(int id, bool rightButton) {
+    if (id == IdNavLibrary || id == IdNavStore || id == IdNavVr || id == IdNavSettings || id == IdRestart || id == IdUpdate) leavePoses();
     if (id >= IdApp) {
         size_t index = size_t(id - IdApp);
         if (index >= apps_.size()) return;
@@ -743,6 +751,12 @@ void Launcher::onCommand(int id, bool rightButton) {
 
     if (id >= IdImportPkg && id < IdApp) {
         startImport(size_t(id - IdImportPkg));
+        return;
+    }
+
+    if ((id >= IdPoses && id <= IdPoseReport) || (id >= IdPoseStep && id <= int(IdPoseStep) + int(PoseMap::kPoses))) {
+        poseCommand(id);
+        invalidate();
         return;
     }
 
@@ -1104,7 +1118,7 @@ void Launcher::tick() {
     if (quickState_ && !quickBusy_) quickStep();
     if (recordStart_ && GetTickCount64() >= recordStart_ + kRecordMs) finishRecording();
     if (GetTickCount64() - lastGorillaCheck_ >= 2000) updateGorillaMode();
-    if (const bool want = micOverlay_ && vr_.running(); want != micShown_) {
+    if (const bool want = micOverlay_ && vr_.running() && !pose_.open; want != micShown_) {
         mic_.show(want);
         micShown_ = want;
     }
@@ -1265,9 +1279,9 @@ void Launcher::updateGorillaMode() {
     }
     const bool was = vr_.gorillaMode();
     gorillaRunning_ = running;
-    const bool on = gorillaSetting_ == 1 || (gorillaSetting_ == 0 && running);
+    const bool on = pose_.open || gorillaSetting_ == 1 || (gorillaSetting_ == 0 && running);
     vr_.setGorillaMode(on);
-    if (on != was && gorillaSetting_ == 0)
+    if (on != was && gorillaSetting_ == 0 && !pose_.open)
         showToast(on ? L"Gorilla Tag started: Gorilla Tag mode on."
                      : L"Gorilla Tag closed: Gorilla Tag mode off.");
 }
@@ -1323,6 +1337,14 @@ void Launcher::loadSettings() {
     mocapSharp_ = GetPrivateProfileIntW(L"Webcam", L"Sharp", 0, library::settingsFile().c_str()) != 0;
     mocap_.setSharp(mocapSharp_);
     vr_.setMocap(&mocap_);
+    {
+        wchar_t b[1024] = {};
+        GetPrivateProfileStringW(L"Webcam", L"Poses", L"", b, 1024, library::settingsFile().c_str());
+        std::string saved;
+        for (const wchar_t* c = b; *c; ++c) saved += char(*c);  // numbers only
+        posesOn_ = poses_.load(saved) && GetPrivateProfileIntW(L"Webcam", L"UsePoses", 1, library::settingsFile().c_str());
+        vr_.setPoses(poses_, posesOn_);
+    }
     vr_.setJoyAim(int(GetPrivateProfileIntW(L"JoyCon", L"Aim", 20, library::settingsFile().c_str())));
     {
         const std::wstring file = library::settingsFile();
@@ -1361,6 +1383,11 @@ void Launcher::saveSettings() {
     WritePrivateProfileStringW(L"VR", L"Drop", std::to_wstring(vrDrop_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Webcam", L"Camera", std::to_wstring(mocapCamera_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"Webcam", L"Gain", std::to_wstring(mocapGain_).c_str(), library::settingsFile().c_str());
+    if (poses_.has(0, PoseMap::Rest)) {
+        const std::string saved = poses_.save();
+        WritePrivateProfileStringW(L"Webcam", L"Poses", std::wstring(saved.begin(), saved.end()).c_str(), library::settingsFile().c_str());
+        WritePrivateProfileStringW(L"Webcam", L"UsePoses", posesOn_ ? L"1" : L"0", library::settingsFile().c_str());
+    }
     WritePrivateProfileStringW(L"Webcam", L"Flip", mocapFlip_ ? L"1" : L"0", library::settingsFile().c_str());
     {
         const std::wstring file = library::settingsFile();
@@ -1969,6 +1996,54 @@ void Launcher::refreshVrStatus() {
     vrSteamRunning_ = vrsetup::steamVrRunning();
 }
 
+// The webcam picture, like a mirror, with the hands it sees.
+void Launcher::drawCamera(const D2D1_RECT_F& view, bool groundLine) {
+    const float boxW = view.right - view.left, boxH = view.bottom - view.top;
+    std::vector<uint8_t> px;
+    int pw = 0, ph = 0;
+    Mocap::Hand seen[2];
+    mocap_.hands(seen);
+    if (mocap_.running() && mocap_.preview(px, pw, ph)) {
+        // Shown like a mirror, so moving your right hand moves the picture's right side.
+        for (int r = 0; r < ph; ++r) {
+            uint32_t* row = reinterpret_cast<uint32_t*>(px.data()) + size_t(r) * pw;
+            std::reverse(row, row + pw);
+        }
+        ID2D1Bitmap* bmp = nullptr;
+        const D2D1_BITMAP_PROPERTIES props =
+            D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+        if (SUCCEEDED(target_->CreateBitmap(D2D1::SizeU(pw, ph), px.data(), pw * 4, props, &bmp))) {
+            // Fit the picture in the box, keeping its shape.
+            const float sc = std::min(boxW / pw, boxH / ph);
+            const float dw = pw * sc, dh = ph * sc;
+            D2D1_RECT_F img = rect(view.left + (boxW - dw) / 2, view.top + (boxH - dh) / 2,
+                                   view.left + (boxW + dw) / 2, view.top + (boxH + dh) / 2);
+            target_->DrawBitmap(bmp, img);
+            bmp->Release();
+            if (groundLine) {  // below this line is the ground (see vrcontrol.cpp)
+            const float gy = img.top + 0.6f * dh;
+            brush_->SetColor(D2D1::ColorF(0xF4B942, 0.85f));
+            target_->DrawLine(D2D1::Point2F(img.left, gy), D2D1::Point2F(img.right, gy), brush_, 2.0f);
+            text(L"ground", rect(img.left + 8, gy + 2, img.left + 90, gy + 22), fSmallWrap_, 0xF4B942);
+            }
+            static const int bones[21][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {0, 5}, {5, 6}, {6, 7}, {7, 8},
+                                             {5, 9}, {9, 10}, {10, 11}, {11, 12}, {9, 13}, {13, 14}, {14, 15},
+                                             {15, 16}, {13, 17}, {0, 17}, {17, 18}, {18, 19}, {19, 20}};
+            for (int hnd = 0; hnd < 2; ++hnd) {
+                if (!seen[hnd].seen) continue;
+                brush_->SetColor(D2D1::ColorF(hnd == 0 ? kTeal : kCoral));
+                auto at = [&](int k) {
+                    return D2D1::Point2F(img.left + (1.0f - seen[hnd].pts[k][0]) * dw, img.top + seen[hnd].pts[k][1] * dh);
+                };
+                for (const auto& b : bones) target_->DrawLine(at(b[0]), at(b[1]), brush_, 2.5f);
+                for (int k = 0; k < 21; ++k) target_->FillEllipse(D2D1::Ellipse(at(k), 3.5f, 3.5f), brush_);
+            }
+        }
+    } else {
+        text(L"Camera off", view, fBodyCenter_, kMuted);
+    }
+}
+
 void Launcher::drawVr(float x0, float w, float h) {
     const float top = -scroll_;
     text(L"Virtual headset", rect(x0, top + 28, x0 + w - 140, top + 76), fTitle_, kInk);
@@ -2100,54 +2175,13 @@ void Launcher::drawVr(float x0, float w, float h) {
     // 4. Webcam hands.
     {
         const float camW = std::min(320.0f, w * 0.45f), camH = camW * 0.75f;
-        const float inner = std::max(camH, 300.0f);  // room for the buttons on the right
+        const float inner = std::max(camH, 400.0f);  // room for the buttons on the right
         D2D1_RECT_F c4 = rect(x0, top + y, x0 + w, top + y + inner + 112);
         fill(c4, kPanel, 14);
         text(L"4.  Webcam hands (beta)", rect(c4.left + 26, c4.top + 14, c4.right - 24, c4.top + 44), fHeading_, kInk);
         D2D1_RECT_F view = rect(c4.left + 26, c4.top + 54, c4.left + 26 + camW, c4.top + 54 + camH);
         fill(view, kBg, 12);
-        std::vector<uint8_t> px;
-        int pw = 0, ph = 0;
-        Mocap::Hand seen[2];
-        mocap_.hands(seen);
-        if (mocap_.running() && mocap_.preview(px, pw, ph)) {
-            // Shown like a mirror, so moving your right hand moves the picture's right side.
-            for (int r = 0; r < ph; ++r) {
-                uint32_t* row = reinterpret_cast<uint32_t*>(px.data()) + size_t(r) * pw;
-                std::reverse(row, row + pw);
-            }
-            ID2D1Bitmap* bmp = nullptr;
-            const D2D1_BITMAP_PROPERTIES props =
-                D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
-            if (SUCCEEDED(target_->CreateBitmap(D2D1::SizeU(pw, ph), px.data(), pw * 4, props, &bmp))) {
-                // Fit the picture in the box, keeping its shape.
-                const float sc = std::min(camW / pw, camH / ph);
-                const float dw = pw * sc, dh = ph * sc;
-                D2D1_RECT_F img = rect(view.left + (camW - dw) / 2, view.top + (camH - dh) / 2,
-                                       view.left + (camW + dw) / 2, view.top + (camH + dh) / 2);
-                target_->DrawBitmap(bmp, img);
-                bmp->Release();
-                // Below this line is the ground (see vrcontrol.cpp).
-                const float gy = img.top + 0.6f * dh;
-                brush_->SetColor(D2D1::ColorF(0xF4B942, 0.85f));
-                target_->DrawLine(D2D1::Point2F(img.left, gy), D2D1::Point2F(img.right, gy), brush_, 2.0f);
-                text(L"ground", rect(img.left + 8, gy + 2, img.left + 90, gy + 22), fSmallWrap_, 0xF4B942);
-                static const int bones[21][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {0, 5}, {5, 6}, {6, 7}, {7, 8},
-                                                 {5, 9}, {9, 10}, {10, 11}, {11, 12}, {9, 13}, {13, 14}, {14, 15},
-                                                 {15, 16}, {13, 17}, {0, 17}, {17, 18}, {18, 19}, {19, 20}};
-                for (int hnd = 0; hnd < 2; ++hnd) {
-                    if (!seen[hnd].seen) continue;
-                    brush_->SetColor(D2D1::ColorF(hnd == 0 ? kTeal : kCoral));
-                    auto at = [&](int k) {
-                        return D2D1::Point2F(img.left + (1.0f - seen[hnd].pts[k][0]) * dw, img.top + seen[hnd].pts[k][1] * dh);
-                    };
-                    for (const auto& b : bones) target_->DrawLine(at(b[0]), at(b[1]), brush_, 2.5f);
-                    for (int k = 0; k < 21; ++k) target_->FillEllipse(D2D1::Ellipse(at(k), 3.5f, 3.5f), brush_);
-                }
-            }
-        } else {
-            text(L"Camera off", view, fBodyCenter_, kMuted);
-        }
+        drawCamera(view, !(posesOn_ && poses_.has(0, PoseMap::Rest)));
         std::wstring camNote;
         if (mocap_.running()) {
             wchar_t fps[32];
@@ -2179,10 +2213,18 @@ void Launcher::drawVr(float x0, float w, float h) {
                    mocapFlip_ ? L"Flip camera: on" : L"Flip camera: off", IdCamFlip, false);
             button(rect(cx, view.top + 200, c4.right - 24, view.top + 238),
                    mocapSharp_ ? L"Sharp camera: on" : L"Sharp camera: off", IdCamSharp, false);
-            text(L"Right hand should be coral; if it's teal, click Flip camera. Below the yellow line = the "
+            button(rect(cx, view.top + 250, c4.right - 24, view.top + 288),
+                   poses_.has(0, PoseMap::Rest) ? L"Change my poses\u2026" : L"Set up my poses\u2026", IdPoses, !posesOn_);
+            if (poses_.has(0, PoseMap::Rest))
+                button(rect(cx, view.top + 300, c4.right - 24, view.top + 338), posesOn_ ? L"My poses: on" : L"My poses: off",
+                       IdPosesUse, false);
+            text(posesOn_ ? L"Your hands follow the poses you set up. Moved your chair or camera? Hold your rest pose and "
+                            L"click Recenter in card 5. Pinch = trigger, fist = grip, Space jumps. Gorilla Tag: a hand grabs the "
+                            L"ground while you pull it back."
+                          : L"Right hand should be coral; if it's teal, click Flip camera. Below the yellow line = the "
                  L"ground: pull your hands down through it to walk, fast to launch. Pinch = trigger, fist = grip, "
                  L"Space jumps. Sharp camera: less blur on fast moves, needs a bright room. Card 2 on too.",
-                 rect(cx, view.top + 246, c4.right - 24, c4.bottom - 10), fSmallWrap_, kMuted);
+                 rect(cx, view.top + 346, c4.right - 24, c4.bottom - 10), fSmallWrap_, kMuted);
         }
         y += inner + 124;
     }

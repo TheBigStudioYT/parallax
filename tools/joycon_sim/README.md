@@ -27,3 +27,6 @@ them through `VrControl` and a copy of the game's movement rules in real time.
 Webcam (v0.9.1): `gen_fists.py` makes videos of two moving fists for `slot_test.cpp` (are the
 hands found, and never mixed up?) and `see.cpp`; `cam_test.cpp` feeds a pretend webcam and
 Joy-Cons through `VrControl`, also playing by the game's rules (`gtag_rules.h`).
+
+`mocap_fake.cpp` replaces `host/src/mocap.cpp` in a test build of the app: a pretend person, told
+what to do by `C:\\pose.txt`, for clicking through the My poses page.

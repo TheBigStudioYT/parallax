@@ -294,12 +294,45 @@ constexpr float kSlamReachMs = 60.0f;   // Space: hands get into place...
 constexpr float kSlamPushMs = 110.0f;   // ...then push this long
 constexpr float kSlamLength = 1.2f;     // and this far (m)
 
+constexpr float kHeadHeight = 1.1f;
+
+// Where the blend of your poses puts a webcam hand, relative to the head (metres): resting
+// at your side, a little above the ground; "down" touches the ground just before the full pose.
+void placeBlend(int h, const PoseMap::Blend& b, float g, float ground, float out[3]) {
+    const float side = h == 0 ? -0.22f : 0.22f;
+    out[0] = (side + 0.38f * b.right) * g;
+    out[0] = h == 0 ? std::min(out[0], -0.05f) : std::max(out[0], 0.05f);  // arms never cross
+    const float rest = 0.22f * g;
+    out[1] = ground + rest + (b.up > 0 ? 0.50f * g * b.up : (rest + 0.02f) / 0.8f * b.up);
+    out[1] = std::max(out[1], ground - 0.10f);
+    out[2] = (-0.12f + (b.back < 0 ? 0.48f : 0.42f) * b.back) * g;
+}
+
+bool VrControl::handsNow(float out[2][3], float& ground) const {
+    if (!running_) return false;
+    const bool pads = joycons_.load() && (joycons_.load()->state(0).connected || joycons_.load()->state(1).connected);
+    ground = kHeadHeight - handDrop_ - (pads || gorilla_ ? armDrop_.load() : 0.0f);
+    std::lock_guard<std::mutex> lock(nowMutex_);
+    std::memcpy(out, now_, sizeof(now_));
+    return true;
+}
+
+void VrControl::posePlace(int h, const PoseMap::Blend& b, float out[3]) const {
+    placeBlend(h, b, mocapGain_ * reach_, -handDrop_ - (gorilla_ ? armDrop_.load() : 0.0f), out);
+    out[1] += kHeadHeight;
+}
+
 void VrControl::loop() {
     float yaw = 0, pitch = 0;
     float hand[2][3] = {{-0.25f, 0.75f, -0.35f}, {0.25f, 0.75f, -0.35f}};
     std::map<ULONG, Contact> lastContacts;
     double lastTime = JoyCons::nowSeconds();
-    const float headHeight = 1.1f;
+    const float headHeight = kHeadHeight;
+    PoseMap poses;  // our copy
+    bool posesOn = false;
+    unsigned posesVersion = ~0u;
+    PoseMap::Look poseShift[2] = {};  // you moved since setting them up: from recentring
+    bool poseRecentre[2] = {false, false};
     float aimYaw = 0, aimPitch = 0;  // aim mode's turn of the right hand's laser
     bool wasAiming = false;
     ULONGLONG slamStart = 0, slamUntil = 0;
@@ -320,6 +353,11 @@ void VrControl::loop() {
         float vel[3] = {};         // target speed (m/s), to carry a swing on through a missed frame
         float trigger = 0, grip = 0;
         bool light = false;        // following a PS4 light bar, not a seen hand
+        bool posed = false;        // `blend` is set: placed by your poses
+        PoseMap::Blend blend;
+        OneEuro look[4];
+        bool planted = false;      // Gorilla Tag without a controller: the hand is pushing
+        float plantBack = 0;       // furthest back it got while pushing
     } camState[2];
     float camMiddle = 0.5f;  // where you sit in the picture (0..1), learnt slowly
     float jcYaw[2] = {0, 0};          // each Joy-Con's heading correction ("forward")
@@ -372,6 +410,10 @@ void VrControl::loop() {
                 it = now - it->second.lastSeen > 150 ? contacts_.erase(it) : std::next(it);
             contacts = contacts_;
             std::memcpy(keys, keys_, sizeof(keys));
+            if (posesVersion != posesVersion_) {
+                posesVersion = posesVersion_, poses = poses_, posesOn = posesOn_;
+                for (auto& s : poseShift) s = {};
+            }
         }
 
         // Aim mode: any finger turns the right hand's laser; everything else pauses.
@@ -425,6 +467,8 @@ void VrControl::loop() {
         // Hands: a finger in a hand's zone puts that hand on the ground under it. Looking
         // up tilts that "ground" up in front of you, so the hands land on walls to climb.
         const float reach = reach_;
+        // Webcam hands: the ground, from the head. Gorilla Tag's is further down (the arm lower offset).
+        const float camGround = -handDrop_ - (gorilla_ ? armDrop_.load() : 0.0f);
         bool resting[2] = {true, true};
         const float tilt = std::max(0.0f, pitch);
         const float ct = std::cos(tilt), st = std::sin(tilt);
@@ -542,7 +586,7 @@ void VrControl::loop() {
                     const float g = mocapGain_ * reach;
                     constexpr float kGroundLine = 0.6f;  // 60% down the picture
                     constexpr float kSpan = 1.2f;        // metres from the top of the picture to the bottom
-                    const float ground = -handDrop_;
+                    const float ground = camGround;
                     float gy = ground + (kGroundLine - v) * kSpan * g;
                     const float forward = std::clamp(0.3f * (1.0f - c.ref / size), -0.2f, 0.3f);  // toward the camera
                     float gz = -(0.4f + forward * g);
@@ -554,6 +598,20 @@ void VrControl::loop() {
                     c.local[0] = (camMiddle - u) * aspect * 0.8f * g;
                     c.local[1] = gy;
                     c.local[2] = gz;
+                    c.posed = posesOn && !useLight && poses.has(h, PoseMap::Rest);
+                    if (c.posed) {
+                        PoseMap::Look seen = PoseMap::measure(cam[h].pts, aspect);
+                        if (poseRecentre[h]) {  // "I'm in my resting pose now"
+                            for (int i = 0; i < 3; ++i) poseShift[h][i] = seen[i] - poses.look(h, PoseMap::Rest)[i];
+                            poseRecentre[h] = false;
+                        }
+                        for (int i = 0; i < 4; ++i) {
+                            if (fresh) c.look[i].reset();
+                            seen[i] = c.look[i].filter(seen[i] - poseShift[h][i], sdt, i < 2 ? 1.5f : 0.8f, i < 2 ? 10.0f : 6.0f);
+                        }
+                        c.blend = poses.blend(h, seen);
+                        placeBlend(h, c.blend, g, ground, c.local);
+                    }
                     for (int i = 0; i < 3; ++i) c.vel[i] = c.glide ? (c.local[i] - before[i]) / sdt : 0.0f;
                     if (fresh) std::memcpy(c.shown, c.local, sizeof(c.shown));
                 }
@@ -575,6 +633,7 @@ void VrControl::loop() {
         bool jcMotion[2] = {false, false};  // its motion moves the hand too
         Quat jcRot[2] = {{1, 0, 0, 0}, {1, 0, 0, 0}};
         const bool recenterAll = recenterRequested_.exchange(false);
+        if (recenterAll) poseRecentre[0] = poseRecentre[1] = true;
         stickLook[0] = stickLook[1] = 0;
         if (JoyCons* j = joycons_; j && j->running()) {
             for (int h = 0; h < 2; ++h) {
@@ -616,6 +675,7 @@ void VrControl::loop() {
                 if (down & (JoyCons::kArmDown | (h == 0 ? JoyCons::kDown : 0))) setArmDrop(armDrop_ + 0.05f);
                 if (down & (JoyCons::kArmUp | (h == 0 ? JoyCons::kRight : 0))) setArmDrop(armDrop_ - 0.05f);
                 if (jc[h].epoch != jcEpoch[h]) jcCentered[h] = false, jcEpoch[h] = jc[h].epoch;
+                if (pressed) poseRecentre[h] = true;
                 if (!jcCentered[h] || pressed || recenterAll) {
                     const float fwd[3] = {0, 0, -1};
                     float f[3];
@@ -722,7 +782,13 @@ void VrControl::loop() {
                     for (const auto& p : w.past)
                         if (p.at > 0 && (!then || std::fabs(p.at - (cam.at - kCameraDelay)) < std::fabs(then->at - (cam.at - kCameraDelay))))
                             then = &p;
-                    if (!w.seen && then) {  // where it is now counts as where the hand is now
+                    if (cam.posed && then) {  // your poses say where it is
+                        float place[3], rest[3];
+                        placeBlend(h, cam.blend, scale, 0, place);
+                        placeBlend(h, {}, scale, 0, rest);
+                        for (int i = 0; i < 3; ++i) w.fix[i] = place[i] - rest[i] - then->move[i];
+                        w.seen = false;
+                    } else if (!w.seen && then) {  // where it is now counts as where the hand is now
                         w.seen = true;
                         w.refU = cam.rawU, w.refV = cam.rawV, w.refSize = cam.rawSize;
                     } else if (w.seen && then) {
@@ -868,11 +934,29 @@ void VrControl::loop() {
                     float coast = e * (1.0f - e / 0.16f);  // decelerating
                     if (speed * coast > 0.15f) coast = 0.15f / speed;
                     for (int i = 0; i < 3; ++i) l[i] += c.vel[i] * coast;
-                    const float floor = -handDrop_ - 0.04f;
+                    const float floor = camGround - (c.posed ? 0.10f : 0.04f);
                     if (l[1] < floor) l[2] += floor - l[1], l[1] = floor;
                 }
                 std::memcpy(c.shown, l, sizeof(l));
                 l[0] = h == 0 ? std::min(l[0], -0.05f) : std::max(l[0], 0.05f);  // arms never cross
+                if (gorilla_ && !jcHand[h]) {
+                    // Gorilla Tag, no trigger to hold: a hand at the ground grabs it only while
+                    // it pulls back or pushes down. Swinging forward it stays just above, or it
+                    // would drag you backward.
+                    const float ground = camGround;
+                    if (l[1] > ground + 0.02f) {
+                        c.planted = false;
+                    } else if (!c.planted) {
+                        if (c.vel[2] > 0.2f || c.vel[1] < -0.8f) c.planted = true, c.plantBack = l[2];
+                    } else {
+                        c.plantBack = std::max(c.plantBack, l[2]);
+                        if (l[2] < c.plantBack - 0.03f) c.planted = false;
+                        else l[2] = c.plantBack;  // never slides forward
+                    }
+                    // Pushing down lifts you, but only by half: a slam would throw you straight up.
+                    const float touch = ground - 0.015f;
+                    l[1] = c.planted ? touch + 0.5f * std::min(l[1] - touch, 0.0f) : std::max(l[1], ground + 0.07f);
+                }
                 // Looking up tilts it too, so hands land on walls in front of you.
                 float local[3] = {l[0], headHeight + l[1] * ct - l[2] * st, l[1] * st + l[2] * ct};
                 float target[3];
@@ -883,7 +967,7 @@ void VrControl::loop() {
                     // controller turns it. Without the trigger the hand stays just above the
                     // ground, so only a held trigger grabs and pushes.
                     const bool pressing = jc[h].buttons & (h == 0 ? JoyCons::kZL : JoyCons::kZR);
-                    const float ground = headHeight - handDrop_;
+                    const float ground = headHeight + camGround;
                     if (!pressing) target[1] = std::max(target[1], ground + 0.08f);
                 }
                 // Right after the hand is (re)found it catches up quickly instead of jumping.
@@ -939,6 +1023,10 @@ void VrControl::loop() {
         // A hand on the ground faces down and forward. A resting hand points at a spot
         // 3 m ahead along your gaze, so both lasers meet in the middle of the view.
         const Quat groundRot = mul(bodyYaw, pitchQ(-0.6f));
+        {
+            std::lock_guard<std::mutex> lock(nowMutex_);
+            std::memcpy(now_, hand, sizeof(now_));
+        }
         const float cp = std::cos(pitch), sp = std::sin(pitch);
         const float gaze[3] = {-sy * cp * 3.0f, headHeight + sp * 3.0f, -cy * cp * 3.0f};
         for (int h = 0; h < 2; ++h) {

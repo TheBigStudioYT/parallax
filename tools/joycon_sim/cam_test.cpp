@@ -1,7 +1,8 @@
 // A pretend webcam (30 uneven frames a second, late, noisy, blind to very fast hands) feeding
 // VrControl in real time.
 //   cam_test.exe smooth                              webcam only: how evenly the hands move
-//   cam_test.exe gorilla cam|nocam leftReports leftTruth rightReports rightTruth trace.csv
+//   cam_test.exe walk lift|flat poses|noposes trace.csv  webcam only: both hands walk by turns
+//   cam_test.exe gorilla cam|nocam|poses leftReports leftTruth rightReports rightTruth trace.csv
 //   cam_test.exe fuse|alone name side reports truth  Joy-Con with / without the webcam
 #define private public
 #include "vrcontrol.h"
@@ -37,10 +38,55 @@ Rows load(const char* name) {
     while (fgets(line, 256, t)) { std::array<float, 5> v; sscanf(line, "%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4]); out.push_back(v); }
     fclose(t); return out;
 }
+// A person setting up "my poses": each a bit off, seen with noise.
+void setPoses() {
+#ifdef POSES
+        const float at[7][3] = {{0, 0, 0}, {0, .05f, -.28f}, {0, 0, .2f}, {-.22f, 0, 0}, {.22f, 0, 0}, {0, .3f, 0}, {0, -.2f, 0}};
+        PoseMap map;
+        for (int h = 0; h < 2; ++h) for (int p = 0; p < 7; ++p) {
+            show(shoot(h, (h ? .2f : -.2f) + at[p][0] + gauss(.02f), at[p][1] + gauss(.02f), at[p][2] + gauss(.02f), 0));
+            map.set(h, PoseMap::Pose(p), PoseMap::measure(m.hands_[h].pts, m.aspect_));
+        }
+        for (int h = 0; h < 2; ++h) { printf("clarity:"); for (int p = 1; p < 7; ++p) printf(" %.2f", map.clarity(h, PoseMap::Pose(p))); puts(""); }
+        PoseMap copy; if (!copy.load(map.save()) || copy.save() != map.save()) puts("SAVE/LOAD BROKEN");
+        vr.setPoses(map, true);
+    m.hands_[0].seen = m.hands_[1].seen = false;
+#endif
+}
+// Webcam only. The hands take turns: pull back low, swing forward (lifted, or `flat`: not).
+int walk(HWND w, char** a) {
+    const bool lift = !strcmp(a[2], "lift"); m.aspect_ = 4 / 3.f; m.running_ = true; vr.setMocap(&m);
+    if (!strcmp(a[3], "poses")) setPoses();
+    m.hands_[0].seen = m.hands_[1].seen = false;
+    vr.setGorillaMode(true); if (!vr.start(w)) return 1; FILE* out = fopen(a[4], "w");
+    std::deque<Shot> shots; const double begin = JoyCons::nowSeconds(); double frame = 0, sample = 0, last = 0; bool on = false; double back = 0;
+    for (;;) {
+        const double t = JoyCons::nowSeconds() - begin; if (t > 12) break;
+        if (t >= frame) {
+            frame += 1 / 30.0; const double due = t + .045 + std::uniform_real_distribution<>(0, .008)(rng);
+            for (int h = 0; h < 2; ++h) {
+                const float p = 6.2832f * 1.0f * float(t) + 3.1416f * h, go = float(std::min(1.0, std::max(0.0, t - 1)));
+                shots.push_back(shoot(h, h ? .2f : -.2f, go * (lift ? -.1f - .13f * std::cos(p) : -.2f), go * (-.02f + .2f * std::sin(p)), due));  // back while low
+            }
+        }
+        while (!shots.empty() && shots.front().due <= t) show(shots.front()), shots.pop_front();
+        if (t >= sample) {
+            sample = t + .0105; if (last > 0) step(float(t - last));
+            if (!on && t > 2) { on = true; for (int i = 0; i < 3; ++i) body[i] = vel[i] = 0; backMax = upMax = 0; }
+            if (on) back += std::max(0.0, double(vel[2])) * (t - last);
+            last = t; auto& P = vr.shared_->hands; fprintf(out, "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n", t, body[2], P[0].pose.pos[0], P[0].pose.pos[1], P[0].pose.pos[2], P[1].pose.pos[0], P[1].pose.pos[1], P[1].pose.pos[2]);
+        }
+        Sleep(1);
+    }
+    vr.stop(); fclose(out);
+    printf("walk %-4s %-7s forward %+.1f m in 10 s, sideways %.1f m, backward up to %.2f m/s, up to %.2f m/s upward\n", a[2], a[3], -body[2], body[0], backMax, upMax);
+    return 0;
+}
 // Both virtual Joy-Cons, playing Gorilla Tag.
 int gorilla(HWND w, char** a) {
-    const bool cam = !strcmp(a[2], "cam"); FILE* rep[2] = {fopen(a[3], "rb"), fopen(a[5], "rb")}; Rows truth[2] = {load(a[4]), load(a[6])};
+    const bool cam = strcmp(a[2], "nocam") != 0; FILE* rep[2] = {fopen(a[3], "rb"), fopen(a[5], "rb")}; Rows truth[2] = {load(a[4]), load(a[6])};
     FILE* out = fopen(a[7], "w"); m.aspect_ = 4 / 3.f; if (cam) m.running_ = true, vr.setMocap(&m);
+    if (!strcmp(a[2], "poses")) setPoses();
     j.running_ = true; vr.setJoyCons(&j); vr.setGorillaMode(true); if (!vr.start(w)) return 1;
     std::deque<Shot> shots; size_t n[2] = {0, 0}; uint8_t r[49]; double frame = 0, sample = 0, last = 0; int crossed = 0, frames = 0; float nearest = 9;
     float should[2] = {0, 0}, worstBack = 0; const double begin = JoyCons::nowSeconds(), T = std::min(truth[0].back()[0], truth[1].back()[0]) - .3; bool centred = false;
@@ -74,6 +120,7 @@ int gorilla(HWND w, char** a) {
 }
 int main(int argc, char** a) {
     HWND w = CreateWindowW(L"STATIC", L"t", 0, 0, 0, 10, 10, nullptr, nullptr, nullptr, nullptr);
+    if (!strcmp(a[1], "walk")) return walk(w, a);
     if (!strcmp(a[1], "gorilla")) return gorilla(w, a);
     const bool smooth = !strcmp(a[1], "smooth"), fuse = !strcmp(a[1], "fuse");
     m.aspect_ = 4 / 3.f; if (smooth || fuse) { m.running_ = true; vr.setMocap(&m); }

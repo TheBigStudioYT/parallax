@@ -26,6 +26,7 @@
 
 #include "joycon.h"
 #include "mocap.h"
+#include "posemap.h"
 #include "vrlink.h"
 
 class VrControl {
@@ -75,6 +76,18 @@ public:
     void setMocap(Mocap* m) { mocap_ = m; }
     void setMocapGain(float g) { mocapGain_ = g; }
 
+    // "My poses" (posemap.h): places webcam hands by blending the poses you set up.
+    void setPoses(const PoseMap& p, bool on) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        poses_ = p, posesOn_ = on, ++posesVersion_;
+    }
+
+    // Where the hands are right now, as SteamVR gets them (metres, standing space), and the
+    // height of the ground they reach. For the launcher's gorilla. False while stopped.
+    bool handsNow(float out[2][3], float& ground) const;
+    // Where a pose puts a hand (the same space, facing ahead).
+    void posePlace(int hand, const PoseMap::Blend& b, float out[3]) const;
+
     // Joy-Cons: when connected, each one drives its hand: its real rotation, a hand
     // position swung from your shoulder by where it points (Hand movement scales the arm),
     // and its buttons and stick. Home / Capture (or recenter()) sets "forward".
@@ -118,6 +131,11 @@ private:
     std::atomic<Mocap*> mocap_{nullptr};
     std::atomic<JoyCons*> joycons_{nullptr};
     std::atomic<bool> recenterRequested_{false};
+    PoseMap poses_;              // guarded by mutex_, like the next two
+    bool posesOn_ = false;
+    unsigned posesVersion_ = 0;
+    mutable std::mutex nowMutex_;  // guards now_
+    float now_[2][3] = {};
     std::atomic<float> mocapGain_{1.0f};
     std::atomic<int> joyAim_{20};
     std::atomic<bool> gorilla_{false};
