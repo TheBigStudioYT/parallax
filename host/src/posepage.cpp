@@ -111,10 +111,11 @@ void Launcher::poseCommand(int id) {
         return;
     }
     if (id == IdArmTest) { openArmTest(); return; }
-    if (id == IdArmStyle || id == IdArmTurn) {
+    if (id == IdArmStyle || id == IdArmTurn || id == IdArmSit) {
         if (id == IdArmStyle) turnArms_ = !turnArms_;
+        else if (id == IdArmSit) sitting_ = !sitting_;
         else turnGain_ = (turnGain_ + 1) % kTurnGainCount;
-        vr_.setTurnArms(turnArms_, kTurnGains[turnGain_], layers_);
+        vr_.setTurnArms(turnArms_, kTurnGains[turnGain_], layers_, sitting_);
         saveSettings();
         return;
     }
@@ -122,7 +123,7 @@ void Launcher::poseCommand(int id) {
     if (id >= IdLayerReach && id <= IdLayerPower) {
         bool& on = id == IdLayerReach ? layers_.reach : id == IdLayerJump ? layers_.jump : id == IdLayerClimb ? layers_.climb : layers_.power;
         on = !on;
-        vr_.setTurnArms(turnArms_, kTurnGains[turnGain_], layers_);
+        vr_.setTurnArms(turnArms_, kTurnGains[turnGain_], layers_, sitting_);
         saveSettings();
         return;
     }
@@ -479,7 +480,7 @@ void Launcher::drawArmTest(float x0, float w, float h) {
         }
         y += 46;
     }
-    const float gap = 16, dials = std::min(300.0f, (w - gap) * 0.34f), ph = std::clamp(h - 414.0f, 260.0f, 460.0f);
+    const float gap = 16, dials = std::min(300.0f, (w - gap) * 0.34f), ph = std::clamp(h - 452.0f, 250.0f, 460.0f);
     const float each = (ph - 12) / 2;
     float hand[2][3] = {}, ground = 0;
     vr_.handsNow(hand, ground);
@@ -502,7 +503,7 @@ void Launcher::drawArmTest(float x0, float w, float h) {
         if (turnArms_) {
             const int turned = int(std::lround(vr_.armHeading(k)));
             const std::wstring way = std::abs(turned) < 8 ? L"points ahead" : L"points " + std::to_wstring(std::abs(turned)) + (turned > 0 ? L"\u00B0 right" : L"\u00B0 left");
-            text(way, rect(box.left + 14, box.bottom - 24, box.right - 14, box.bottom - 4), fSmall_, std::abs(turned) > 30 ? kYellow : kMuted);
+            text(way, rect(box.right - 110, box.top + 8, box.right - 6, box.top + 28), fSmall_, std::abs(turned) > 30 ? kYellow : kMuted);
         }
         const float angle = vr_.armAngle(k) / 57.29578f;
         const D2D1_POINT_2F to = D2D1::Point2F(from.x + arm * std::cos(angle), std::min(from.y + arm * std::sin(angle), floor));
@@ -525,7 +526,7 @@ void Launcher::drawArmTest(float x0, float w, float h) {
     text(b, rect(ape.left + 14, ape.top + 8, ape.right - 14, ape.top + 30), fSmall_, kInk);
     y += ph + 12;
 
-    const D2D1_RECT_F card = rect(x0, y, x0 + w, y + 206);
+    const D2D1_RECT_F card = rect(x0, y, x0 + w, y + 244);
     fill(card, kPanel, 14);
     const float right = card.right - 24, bl = right - 190;
     text(s.test == GorillaSim::Tunnel ? L"Run through the tunnel" : s.test == GorillaSim::Climb ? L"Climb over the wall" : s.test == GorillaSim::Tag ? L"Tag the yellow ball" : L"Run and jump", rect(card.left + 24, card.top + 14, bl - 16, card.top + 42), fHeading_, kInk);
@@ -559,14 +560,28 @@ void Launcher::drawArmTest(float x0, float w, float h) {
               L"controller).\n2. Hold the triggers. Tip one down and toward you while the other comes back up. Small swings are enough; slow ones creep, fast ones "
               L"launch.\n3. Point left or right to steer.\n4. Slam both hands down together to jump: harder = higher.\nWithout a trigger your hands "
               L"never hold on to anything.";
+    if (turnArms_ && sitting_) {
+        if (s.test == GorillaSim::Run || s.test == GorillaSim::Tunnel)
+            how = L"Sitting: rest your elbows or wrists where it's comfortable, and only turn your wrists.\n1. Hold both level, pointing at the screen, and "
+                  L"click Recenter.\n2. Hold the triggers and rock your wrists up and down by turns, about 10 degrees each way. Faster and bigger = "
+                  L"faster.\n3. Point left or right to steer.\n4. Flick both wrists up together to jump, so there's no table to hit.\nToo quick or too "
+                  L"slow? Change Arm turn.";
+        else if (s.test == GorillaSim::Climb)
+            how = L"Sitting: small moves are enough.\n1. Run up to the wall.\n2. Tip both controllers up a little (15 degrees) and hold the triggers.\n3. Rock "
+                  L"one down while the other goes up, over and over.";
+        else
+            how = L"Sitting: a short, quick poke is enough.\n1. Let go of the triggers.\n2. Point at the ball; the arm hangs lower than the controller, so aim "
+                  L"above it.\n3. Poke 5 to 10 cm toward it and pull back.";
+    }
     text(how, rect(card.left + 24, card.top + 76, bl - 16, card.bottom - 8), fSmallWrap_, kMuted);
     button(rect(bl, card.top + 12, right, card.top + 44), L"Recenter", IdArmRecenter, true);
     swprintf(b, 96, L"Arm turn %.4gx", double(kTurnGains[turnGain_]));
     button(rect(bl, card.top + 50, right, card.top + 82), b, IdArmTurn, false);
     button(rect(bl, card.top + 88, right, card.top + 120), turnArms_ ? L"Arms: turning" : ps4 ? L"Arms: classic" : L"Arms: copy moves", IdArmStyle, false);
-    button(rect(bl, card.top + 126, right, card.top + 158), L"Back to the start", IdPoseReset, false);
-    button(rect(bl, card.top + 164, right, card.top + 196), L"Save a report", IdPoseReport, false);
-    maxScroll_ = std::max(0.0f, y + 206 + 24 + scroll_ - h);
+    button(rect(bl, card.top + 126, right, card.top + 158), sitting_ ? L"Mode: sitting" : L"Mode: standing", IdArmSit, false);
+    button(rect(bl, card.top + 164, right, card.top + 196), L"Back to the start", IdPoseReset, false);
+    button(rect(bl, card.top + 202, right, card.top + 234), L"Save a report", IdPoseReport, false);
+    maxScroll_ = std::max(0.0f, y + 244 + 24 + scroll_ - h);
 }
 
 void Launcher::drawPoses(float x0, float w, float h) {

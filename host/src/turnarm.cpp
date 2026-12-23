@@ -5,6 +5,8 @@
 
 namespace {
 constexpr float kArmLevel = 0.61f;    // controller level: the arm hangs 35 degrees below ahead
+constexpr float kSitLevel = 0.87f;    // ... and 50 degrees when sitting...
+constexpr float kSitting = 2.7f;      // ... where each degree counts this many times more
 constexpr float kArmLonger = 1.18f;   // a pulling arm's length over shoulder height: how long it sweeps the ground
 constexpr float kArmLift = 0.105f;    // rad: swinging this far forward lifts the hand...
 constexpr float kArmPlant = 0.07f;    // ... and this far back puts it down again
@@ -32,10 +34,12 @@ float ease(float time, float dt) { return 1 - std::exp(-dt / time); }
 }  // namespace
 
 void TurnArm::update(int hand, const Input& in, float dt) {
-    if (!started_) started_ = true, lastAngle_ = kArmLevel + in.gain * in.tip;
-    angle = std::clamp(kArmLevel + in.gain * in.tip, -1.6f, 2.9f);
+    const float gain = in.gain * (in.sitting ? kSitting : 1.0f), level = in.sitting ? kSitLevel : kArmLevel;
+    if (!started_ || sat_ != in.sitting) started_ = true, sat_ = in.sitting, lastAngle_ = level + gain * in.tip, lastTip_ = in.tip, rate_ = 0;
+    angle = std::clamp(level + gain * in.tip, -1.6f, 2.9f);
     rate_ += ((angle - lastAngle_) / dt - rate_) * ease(0.03f, dt);
-    const float tipRate = std::fabs(rate_) / std::max(in.gain, 0.1f);
+    tipRate += ((in.tip - lastTip_) / dt - tipRate) * ease(0.03f, dt);
+    lastTip_ = in.tip;
 
     // Held trigger: the hand is on the ground only while it pulls back. It lifts by itself on
     // the way forward (there it would throw you back) and when a pull fades (there it would
@@ -63,8 +67,8 @@ void TurnArm::update(int hand, const Input& in, float dt) {
     // Reach. A punch moves the controller the way it points without turning it much; a swing
     // turns it. The sensors can only tell quick moves, so the arm goes back by itself.
     const bool onGround = holding && !climbing;
-    float thrust = std::fabs(in.thrust) > kThrustMin ? in.thrust : 0.0f;
-    thrust *= std::clamp(1.0f - (tipRate - 3.0f) / 3.0f, 0.0f, 1.0f);
+    float thrust = std::fabs(in.thrust) > kThrustMin * (in.sitting ? 0.6f : 1.0f) ? in.thrust * (in.sitting ? 2.0f : 1.0f) : 0.0f;
+    thrust *= std::clamp(1.0f - (std::fabs(tipRate) - 3.0f) / 3.0f, 0.0f, 1.0f);
     if (!in.on.reach || onGround) stretch_ -= stretch_ * ease(0.05f, dt);
     else stretch_ = std::clamp(stretch_ + thrust * kStretchGain * dt, -0.15f, kStretchMax) * std::exp(-dt / (thrust > 0 ? 3.0f : 0.45f));
     bend_ += ((holding || climbing ? 1.0f : kTucked) - bend_) * ease(holding ? 0.03f : 0.06f, dt);
@@ -108,8 +112,7 @@ void TurnArm::update(int hand, const Input& in, float dt) {
             climbOut_ += (letGo_ - climbOut_) * ease(0.03f, dt);
         }
         out = climbOut_;
-        y -= extra_;
-        if (!holding) y = std::max(y, in.ground + kHover);
+        y = std::max(y - extra_, holding ? in.ground - 0.015f : in.ground + kHover);  // (never through the floor: that throws you up)
     } else {
         climbOut_ = letGo_ = std::min(out, kClimbNear);
         wall_ = 0;

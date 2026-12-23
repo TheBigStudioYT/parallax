@@ -42,9 +42,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.13.1";
+const wchar_t* kVersion = L"v0.14.0";
 // Lets Update read the version of a downloaded copy.
-__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.13.1";
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.14.0";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -1300,7 +1300,8 @@ void Launcher::loadSettings() {
         const int on = int(GetPrivateProfileIntW(L"JoyCon", L"Layers", 15, library::settingsFile().c_str()));
         layers_ = {(on & 1) != 0, (on & 2) != 0, (on & 4) != 0, (on & 8) != 0};
     }
-    vr_.setTurnArms(turnArms_, kTurnGains[turnGain_], layers_);
+    sitting_ = GetPrivateProfileIntW(L"JoyCon", L"Sitting", 0, library::settingsFile().c_str()) != 0;
+    vr_.setTurnArms(turnArms_, kTurnGains[turnGain_], layers_, sitting_);
     joycons_.setKind(GetPrivateProfileIntW(L"JoyCon", L"Controller", 0, library::settingsFile().c_str()));
     micOverlay_ = GetPrivateProfileIntW(L"VR", L"MicOverlay", 1, library::settingsFile().c_str()) != 0;
     gorillaSetting_ = std::clamp(int(GetPrivateProfileIntW(L"JoyCon", L"GorillaMode", 0, library::settingsFile().c_str())), 0, 2);
@@ -1344,6 +1345,7 @@ void Launcher::saveSettings() {
     }
     WritePrivateProfileStringW(L"JoyCon", L"Aim", std::to_wstring(vr_.joyAim()).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"JoyCon", L"TurnArms", turnArms_ ? L"1" : L"0", library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"JoyCon", L"Sitting", sitting_ ? L"1" : L"0", library::settingsFile().c_str());
     WritePrivateProfileStringW(L"JoyCon", L"Layers",
                                std::to_wstring(layers_.reach * 1 + layers_.jump * 2 + layers_.climb * 4 + layers_.power * 8).c_str(),
                                library::settingsFile().c_str());
@@ -2178,7 +2180,7 @@ void Launcher::drawVr(float x0, float w, float h) {
     // 5. Motion controllers: Joy-Cons or PS4 controllers.
     {
         const bool ps4 = joycons_.kind() == JoyCons::kKindPs4;
-        D2D1_RECT_F c5 = rect(x0, top + y, x0 + w, top + y + 372);
+        D2D1_RECT_F c5 = rect(x0, top + y, x0 + w, top + y + 416);
         fill(c5, kPanel, 14);
         const JoyCons::State L = joycons_.state(0), R = joycons_.state(1);
         const bool any = L.connected || R.connected;
@@ -2205,7 +2207,8 @@ void Launcher::drawVr(float x0, float w, float h) {
             text(L"Only turning counts: your hand swings around your shoulder like the end of an arm. Hold it level: the hand "
                  L"is in front. Tip it down: the hand is on the ground. Tip it further, toward you: the hand is behind you. To "
                  L"run, hold both triggers and swing by turns, faster = harder. Punch to reach further, slam both hands down to jump, "
-                 L"press a trigger while pointing up to climb. Try each one in Test my arms.",
+                 L"press a trigger while pointing up to climb. Try each one in Test my arms. Mode: sitting makes small "
+                 L"wrist swings enough, for playing at a table.",
                  rect(c5.left + 26, c5.top + 100, c5.right - 220, c5.top + 184), fSmallWrap_, kInk);
         text(ps4 ? L"Plug them in by USB, or pair: hold Share + PS until the light flashes, then Windows Settings > "
                    L"Bluetooth > Add device. Close DS4Windows, and turn off Steam's PlayStation controller support "
@@ -2231,8 +2234,9 @@ void Launcher::drawVr(float x0, float w, float h) {
         swprintf(turnText, 64, L"Arm turn %.4gx", kTurnGains[turnGain_]);
         button(rect(c5.right - 196, c5.top + 232, c5.right - 24, c5.top + 268), turnText, IdArmTurn, false);
         button(rect(c5.right - 196, c5.top + 276, c5.right - 24, c5.top + 312), L"Test my arms", IdArmTest, true);
-        button(rect(c5.right - 196, c5.top + 320, c5.right - 24, c5.top + 356), L"Record motion\u2026", IdJoyRecord, false);
-        y += 384;
+        button(rect(c5.right - 196, c5.top + 320, c5.right - 24, c5.top + 356), sitting_ ? L"Mode: sitting" : L"Mode: standing", IdArmSit, false);
+        button(rect(c5.right - 196, c5.top + 364, c5.right - 24, c5.top + 400), L"Record motion\u2026", IdJoyRecord, false);
+        y += 428;
     }
 
     // Keys, and a fair-play note.

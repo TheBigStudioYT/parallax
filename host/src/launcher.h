@@ -68,7 +68,7 @@ private:
         IdCamToggle, IdCamPick, IdCamGain, IdCamFlip, IdCamSharp, IdJoyRecenter, IdJoyAim, IdJoySettings, IdJoyKind,
         IdQuickStart, IdRestart, IdUpdate, IdGorilla, IdMicOverlay, IdJoyRecord,
         IdPoses, IdPosesUse, IdPoseBack, IdPoseNext, IdPoseRedo, IdPoseSkip, IdPoseSave, IdPoseReset, IdPoseReport,
-        IdArmTest, IdArmStyle, IdArmTurn, IdArmRecenter,
+        IdArmTest, IdArmStyle, IdArmTurn, IdArmRecenter, IdArmSit,
         IdLayerReach, IdLayerJump, IdLayerClimb, IdLayerPower, IdTestRun, IdTestClimb, IdTestTag, IdTestTunnel,
         IdQuestSwitch, IdQuestStart, IdQuestVoice, IdQuestClose,
         IdPoseStep = 400,  // + PoseMap::Pose, or kPoses for the test space
@@ -289,6 +289,7 @@ private:
     void drawArmTest(float x0, float w, float h);
     bool turnArms_ = true;  // controllers: rotation swings the arm round the shoulder
     ArmLayers layers_;      // what is added to them
+    bool sitting_ = false;  // at a table: small swings do the same
     int turnGain_ = 2;      // index into kTurnGains
     static constexpr float kTurnGains[] = {1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f};
     static constexpr int kTurnGainCount = 6;

@@ -328,6 +328,22 @@ void VrControl::posePlace(int h, const PoseMap::Blend& b, float out[3]) const {
     out[1] += kHeadHeight;
 }
 
+// Which way a controller points on the ground (radians, + = left), and how far that can be
+// trusted: 1 near level, 0 from 60 degrees up or down, and when it's tipped past straight down.
+float headingOf(const Quat& q) {
+    const float fwd[3] = {0, 0, -1};
+    float f[3];
+    rotate(q, fwd, f);
+    return std::atan2(-f[0], -f[2]);
+}
+float levelness(const Quat& q) {
+    const float fwd[3] = {0, 0, -1}, up[3] = {0, 1, 0};
+    float f[3], u[3];
+    rotate(q, fwd, f);
+    rotate(q, up, u);
+    return u[1] > 0 ? std::clamp((std::sqrt(f[0] * f[0] + f[2] * f[2]) - 0.5f) / 0.3f, 0.0f, 1.0f) : 0.0f;
+}
+
 void VrControl::loop() {
     float yaw = 0, pitch = 0;
     float hand[2][3] = {{-0.25f, 0.75f, -0.35f}, {0.25f, 0.75f, -0.35f}};
@@ -368,7 +384,8 @@ void VrControl::loop() {
     float camMiddle = 0.5f;  // where you sit in the picture (0..1), learnt slowly
     float jcYaw[2] = {0, 0};          // each Joy-Con's heading correction ("forward")
     bool jcCentered[2] = {false, false};
-    uint32_t jcEpoch[2] = {0, 0};
+    uint32_t jcEpoch[2] = {0, 0}, jcAimEpoch[2] = {~0u, ~0u};
+    float jcAim[2] = {0, 0};          // turning arms: which way each swing goes (+ = left)
     float jcAvgHeading[2] = {0, 0};   // each Joy-Con's heading, averaged over ~5 s (auto-centre)
     uint32_t jcLastButtons[2] = {0, 0};
     ULONGLONG gameMenuUntil = 0;   // a short press of the game's menu button (left hand)
@@ -709,11 +726,11 @@ void VrControl::loop() {
                     // so: average the heading over the last ~5 s, and ease that average
                     // (not where you point right now) back to straight ahead, 1/6 of it a
                     // second, capped at 3 degrees a second. Reaching sideways barely moves it; creep is removed.
-                    const float fwd[3] = {0, 0, -1};
-                    float f[3];
-                    rotate(mul(yawQ(jcYaw[h]), raw), fwd, f);
-                    const float flat = std::sqrt(f[0] * f[0] + f[2] * f[2]);
-                    if (flat > 0.3f) jcAvgHeading[h] += (std::atan2(-f[0], -f[2]) - jcAvgHeading[h]) * flat * dt / 5.0f;
+                    // Only near level: tipped past straight down, "forward" points behind you,
+                    // and counting that turned the hand a little more with every swing.
+                    const Quat turned = mul(yawQ(jcYaw[h]), raw);
+                    if (const float w = levelness(turned); w > 0)
+                        jcAvgHeading[h] += (headingOf(turned) - jcAvgHeading[h]) * w * dt / 5.0f;
                     const float cap = 3.0f * 3.14159265f / 180.0f * dt;
                     const float c = std::clamp(jcAvgHeading[h] * dt / 6.0f, -cap, cap);
                     jcYaw[h] -= c;
@@ -747,7 +764,8 @@ void VrControl::loop() {
 
         // Jump: both hands slam down together.
         if (jcMotion[0] && jcMotion[1] && turnArms_ && gorilla_ && layers_.load().jump) {
-            const float down[2] = {-jc[0].vel[1], -jc[1].vel[1]};
+            float down[2] = {-jc[0].vel[1], -jc[1].vel[1]};
+            if (sitting_) for (int h = 0; h < 2; ++h) down[h] = JumpSense::flickSpeed(turnArm[h].tipRate);
             const bool held = (jc[0].buttons & JoyCons::kZL) && (jc[1].buttons & JoyCons::kZR);
             if (const float power = jumpSense.update(down, held, nowTime); power > 0) jumpStart = nowTime, jumpPower = power;
         }
@@ -770,14 +788,17 @@ void VrControl::loop() {
         for (int h = 0; h < 2 && !slamming && !jumping; ++h) {
             if (jcMotion[h] && turnArms_) {
                 const Quat local = mul(Quat{bodyYaw.w, -bodyYaw.x, -bodyYaw.y, -bodyYaw.z}, jcRot[h]);
-                const float fwd[3] = {0, 0, -1}, rgt[3] = {1, 0, 0};
-                float d[3], r[3], v[3];
+                const float fwd[3] = {0, 0, -1};
+                float d[3], v[3];
                 rotate(local, fwd, d);
-                rotate(local, rgt, r);
                 rotate(yawQ(jcYaw[h]), jc[h].vel, v);
                 TurnArm::Input in;
-                // Sideways from its right side, which stays clear when it points straight down.
-                in.heading = std::clamp(std::atan2(r[2], r[0]), -1.2f, 1.2f);  // + = right
+                // Which way it points, read near level and kept while it's tipped: a swing stays
+                // in its direction, and rolling the wrist on the way down doesn't throw it sideways.
+                if (jcAimEpoch[h] != jcEpoch[h] || recenterAll) jcAim[h] = 0, jcAimEpoch[h] = jcEpoch[h];
+                const float towards = std::remainder(headingOf(local) - jcAim[h], 2 * kPi);
+                jcAim[h] = std::remainder(jcAim[h] + towards * levelness(local) * (1 - std::exp(-dt / 0.025f)), 2 * kPi);
+                in.heading = std::clamp(-jcAim[h], -1.2f, 1.2f);  // + = right
                 in.tip = std::atan2(-d[1], d[0] * std::sin(in.heading) - d[2] * std::cos(in.heading));
                 in.thrust = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
                 in.gorilla = gorilla_;
@@ -787,6 +808,7 @@ void VrControl::loop() {
                 in.reach = reach;
                 in.gain = turnGain_;
                 in.on = layers_;
+                in.sitting = sitting_;
                 // Has the hand just touched something? The game buzzes the controller then.
                 if (const uint32_t n = shared_->buzzes[h]; n != buzzes[h]) buzzes[h] = n, touched[h] = true;
                 in.touched = std::exchange(touched[h], false);

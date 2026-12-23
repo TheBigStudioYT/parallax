@@ -635,3 +635,15 @@ Reported: the left hand runs well, the right one's rotation differs. Capture (an
 touchpad) recentred only its own hand, while the instructions said to press just that. Any
 recentre now does both. Test my arms shows where each hand points and warns if they differ by 35
 degrees; the arms report has each hand's heading. Whether this was all of it: to be confirmed.
+
+### v0.14.0: loose wrists, and sitting mode
+Still reported after v0.13.1: the left arm runs well, the right one doesn't, with no drift at rest.
+Reproduced with wrist_test.cpp (same code for both hands, only the right wrist looser):
+- Direction was read from the controller's right side, so rolling the wrist in 30 degrees threw
+  the arm 27-34 degrees sideways in each swing. Now read near level and kept through the swing: 0.
+- Auto-centring counted a controller tipped past straight down as pointing behind you and turned the
+  hand: 4 degrees after 10 s, 10 after 60 s. Now it only looks near level: 0.
+The user's right wrist hasn't been measured, so whether this was the cause is not confirmed.
+Sitting mode (user's idea: tables, cafes): each degree counts 2.7 times more, the middle of a swing
+is just below level, short pokes reach, and a flick up of both wrists jumps (nothing to hit).
+Simulated: 11 degrees either way runs at 4.1 m/s (standing 0.4); shaky hands held still move 0 m.

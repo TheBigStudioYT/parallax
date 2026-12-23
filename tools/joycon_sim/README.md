@@ -41,3 +41,6 @@ reports for `cam_test gorilla nocam` (`TEST=run|climb|tag`; `DS4=prefix` plays P
 
 Headset recordings (v0.13.0): `read_quest.py` reads them; `openvr_fake.cpp` is a pretend Quest in place
 of `openvr_api.dll` (`C:\\quest.txt`: 0 = no SteamVR, 1 = headset on, 2 = taken off).
+
+Loose wrists (v0.14.0): `wrist_test.cpp` runs with one wrist that rolls and tips past straight down
+(`wrist_test.exe seconds case`).

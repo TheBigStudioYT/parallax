@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <functional>
 struct Pad { float tip = 0, turn = 0, thrust = 0, down = 0; bool trig = true; };  // degrees, m/s
+bool sitting = false;  // the pretend player is at a table
 const GorillaSim* now;  // what the pretend player sees
 struct Result { GorillaSim sim; float up = 0, back = 0, farOut = 0, turnedBack = 0, straight = 0, ahead = 0, brushed = 0; int jumps = 0; };  // straight: degrees at the elbow
 Result run(GorillaSim::Mode mode, ArmLayers on, double seconds, const std::function<Pad(int, float)>& pads, FILE* out = nullptr, float at = 0) {  // at: metres nearer the wall, and staying there
@@ -14,8 +15,8 @@ Result run(GorillaSim::Mode mode, ArmLayers on, double seconds, const std::funct
     for (double t = 0; t < seconds; t += dt) {
         float down[2]; bool held = true;
         for (int h = 0; h < 2; ++h) {
-            const Pad p = pads(h, float(t)); TurnArm::Input in; in.tip = p.tip / 57.3f, in.heading = p.turn / 57.3f, in.thrust = p.thrust, in.pressing = p.trig, in.gorilla = true, in.on = on; in.touched = touched[h]; touched[h] = false; in.otherHolds = arm[1 - h].grips();
-            arm[h].update(h, in, dt); down[h] = p.down; held &= p.trig;
+            const Pad p = pads(h, float(t)); TurnArm::Input in; in.tip = p.tip / 57.3f, in.heading = p.turn / 57.3f, in.thrust = p.thrust, in.pressing = p.trig, in.gorilla = true, in.on = on; in.sitting = sitting; in.touched = touched[h]; touched[h] = false; in.otherHolds = arm[1 - h].grips();
+            arm[h].update(h, in, dt); down[h] = sitting ? JumpSense::flickSpeed(arm[h].tipRate) : p.down; held &= p.trig;
             const float to[3] = {arm[h].side, arm[h].y, -arm[h].ahead}; for (int i = 0; i < 3; ++i) hand[h][i] += (to[i] - hand[h][i]) * (first ? 1 : 1 - std::exp(-60 * dt));
             r.farOut = std::max(r.farOut, arm[h].ahead); r.ahead += arm[h].ahead * dt / float(2 * seconds);
             if (t - jump > .3) { const float d = std::hypot(arm[h].side - (h ? .22f : -.22f), arm[h].y - .82f, arm[h].ahead); r.straight = std::max(r.straight, 114.6f * std::asin(std::min(1.f, d / .88f))); }
@@ -46,7 +47,7 @@ void scenes(const char* folder) {
 }
 int main(int argc, char** argv) {
     if (argc > 1) { scenes(argv[1]); return 0; }
-    const ArmLayers all; ArmLayers noPower; noPower.power = false;
+    const ArmLayers all; sitting = false; ArmLayers noPower; noPower.power = false;
     puts("swings a second:   speed without / with speed-based push (m/s)");
     for (float hz : {.3f, .5f, .7f, .9f, 1.1f, 1.3f, 1.6f, 2.f, 2.5f}) {
         auto walk = [=](int h, float t) { Pad p; p.tip = 30 - 40 * std::cos(6.2832f * hz * t + 3.1416f * h); return p; };
@@ -89,6 +90,23 @@ int main(int argc, char** argv) {
         const Result g = run(GorillaSim::Tunnel, all, 12, [=](int h, float t) { Pad p; const float a = 6.2832f * hz * t + 3.1416f * h; p.tip = 30 - 35 * std::cos(a); p.turn = -now->body[0] * 60 + 9 * std::sin(1.9f * t + h); return p; });
         printf("90 cm tunnel at %.1f swings a second: %s, %.1f m in 12 s, hands brushed it for %.2f s, backward %.2f\n", hz, g.sim.body[2] < GorillaSim::kTunnelTo ? "through" : "NOT through", -g.sim.body[2], g.brushed, g.back);
     }
+    // Sitting: small swings around 9 degrees below level, with shaky hands.
+    puts("sitting at a table (standing with the same small swings):");
+    auto shake = [](float t, int h) { return .35f * std::sin(38 * t + 2 * h) + .2f * std::sin(61 * t + h); };
+    for (float amp : {3.f, 5.f, 8.f, 11.f, 14.f}) for (float hz : {1.3f}) {
+        auto small = [=](int h, float t) { Pad p; p.tip = 9 - amp * std::cos(6.2832f * hz * t + 3.1416f * h) + shake(t, h); p.turn = shake(t, h + 5); return p; };
+        sitting = true; const Result a = run(GorillaSim::Run, all, 10, small); sitting = false; const Result b = run(GorillaSim::Run, all, 10, small);
+        printf("  %2.0f degrees either way: %.1f m/s (%.1f), backward %.2f, jumps %d, elbow at most %.0f\n", amp, -a.sim.body[2] / 10, -b.sim.body[2] / 10, a.back, a.jumps, a.straight);
+    }
+    sitting = true;
+    for (float hz : {.6f, 1.f, 1.6f, 2.4f}) { const Result a = run(GorillaSim::Run, all, 10, [=](int h, float t) { Pad p; p.tip = 9 - 10 * std::cos(6.2832f * hz * t + 3.1416f * h) + shake(t, h); return p; }); printf("  10 degrees, %.1f swings a second: %.1f m/s, jumps %d\n", hz, -a.sim.body[2] / 10, a.jumps); }
+    for (float at : {0.f, 9.f, 18.f}) { const Result a = run(GorillaSim::Run, all, 10, [=](int h, float t) { Pad p; p.tip = at + shake(t, h); return p; }); printf("  holding still at %.0f degrees, triggers held, shaky hands: moved %.2f m, jumps %d\n", at, std::hypot(a.sim.body[0], a.sim.body[2]), a.jumps); }
+    for (float hz : {1.3f, 2.f}) { const Result a = run(GorillaSim::Run, all, 10, [=](int h, float t) { Pad p; p.tip = 9 - 11 * std::cos(6.2832f * hz * t) + shake(t, h); return p; }); printf("  both hands swinging together, %.1f a second: %.1f m/s, false jumps %d\n", hz, -a.sim.body[2] / 10, a.jumps); }
+    for (float deg : {10.f, 18.f, 28.f}) { const Result a = run(GorillaSim::Run, all, 4, [=](int h, float t) { Pad p; const float u = (t - 1) / .16f; p.tip = 9 + shake(t, h) - (u > 0 && u < 1 ? deg * std::sin(3.1416f * u / 2) : u >= 1 ? deg * std::exp(-3 * (u - 1)) : 0); return p; }); printf("  flicking both wrists up %.0f degrees: %d jump(s), %.2f m high\n", deg, a.jumps, a.sim.highest); }
+    for (float hz : {.6f, 1.f}) { const Result a = run(GorillaSim::Climb, all, 10, [=](int h, float t) { Pad p; p.tip = -14 - 13 * std::cos(6.2832f * hz * t + 3.1416f * h) + shake(t, h); p.trig = t > .4f + .3f * h; return p; }); printf("  climbing with 13 degrees either way, %.1f a second: %.1f m\n", hz, a.sim.highest); }
+    { const Result a = run(GorillaSim::Tunnel, all, 12, [=](int h, float t) { Pad p; p.tip = 9 - 10 * std::cos(6.2832f * 1.2f * t + 3.1416f * h) + shake(t, h); p.turn = -now->body[0] * 60; return p; }); printf("  tunnel: %s, hands brushed it %.2f s\n", a.sim.body[2] < GorillaSim::kTunnelTo ? "through" : "NOT through", a.brushed); }
+    { const Result a = run(GorillaSim::Tag, all, 10, [=](int h, float t) { Pad p; p.trig = false; const float u = std::fmod(t + .45f * h, .9f); p.thrust = u < .3f ? .8f * std::sin(6.2832f * u / .3f) : 0; p.tip = now->target[1] - now->body[1] < .5f ? -9.f : -14.f; return p; }); printf("  8 cm punches: %d tags in 10 s\n", a.sim.hits); }
+    sitting = false;
     const Result s = run(GorillaSim::Run, all, 5, [](int h, float t) { Pad p; p.turn = 35 * std::sin(8 * t + h); return p; });
     printf("only twisting: moved %.2f m\n", std::hypot(s.sim.body[0], s.sim.body[2]));
 }

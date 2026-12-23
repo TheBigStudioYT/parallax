@@ -69,7 +69,9 @@ public:
     bool gorillaMode() const { return gorilla_; }
     // Turning arms (turnarm.h). Off: Joy-Cons copy how far you move, PS4 pads reach by
     // tipping. `gain`: how many degrees the arm swings for each one you turn.
-    void setTurnArms(bool on, float gain, ArmLayers layers) {
+    // `sitting`: small wrist turns are enough (at a table).
+    void setTurnArms(bool on, float gain, ArmLayers layers, bool sitting = false) {
+        sitting_ = sitting;
         turnArms_ = on, turnGain_ = std::clamp(gain, 0.75f, 3.0f);
         layers_ = layers;
     }
@@ -166,6 +168,7 @@ private:
     std::atomic<bool> turnArms_{true};
     std::atomic<float> turnGain_{1.5f};
     std::atomic<ArmLayers> layers_{ArmLayers{}};
+    std::atomic<bool> sitting_{false};
     std::atomic<float> armAngle_[2] = {0, 0}, armHeading_[2] = {0, 0};
     std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f}, aimTilt_{0.0f}, handDrop_{0.55f};
 };

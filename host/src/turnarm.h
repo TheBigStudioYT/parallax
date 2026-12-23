@@ -28,12 +28,16 @@ public:
         float reach = 1;        // the Arm reach setting
         float gain = 1.5f;      // arm degrees for each one you turn
         bool otherHolds = false;  // the other hand has a grip on the wall
+        // Sitting at a table: small wrist turns do what big swings do standing, and the middle
+        // of a swing is just below level, so nothing has to reach down to the table.
+        bool sitting = false;
         ArmLayers on;
     };
     void update(int hand, const Input& in, float dt);
 
     // The hand, from the middle of the body (metres; y = height).
     float side = 0, y = 0, ahead = 0;
+    float tipRate = 0;     // rad/s the controller itself turns, + = down
     float angle = 0;       // the arm's: 0 ahead, pi/2 down
     bool holding = false;  // on the ground, or pulling on a wall
     bool climbing = false;
@@ -41,9 +45,9 @@ public:
 
 private:
     bool pressed_ = false;
-    bool started_ = false;
+    bool started_ = false, sat_ = false;
     float turn_ = 0;      // while holding the furthest pull, else the furthest back up
-    float lastAngle_ = 0;
+    float lastAngle_ = 0, lastTip_ = 0;
     float wall_ = 0;      // m in front where it last touched something
     float letGo_ = 0;     // m in front, once it lets go
     float rate_ = 0;      // rad/s the arm turns
@@ -58,11 +62,13 @@ private:
     float extra_ = 0;     // m the push is ahead of the arm (power)
 };
 
-// Both hands slam down together, triggers held: a jump, as strong as the slam was fast.
+// Both hands slam down together, triggers held: a jump, as strong as the slam was fast. Sitting,
+// a flick up with both wrists instead (nothing to hit): flickSpeed() turns that into the same scale.
 class JumpSense {
 public:
     // Downward speed of each hand (m/s). Returns 0, or how strong: just over 0 to 1.
     float update(const float down[2], bool triggers, double now);
+    static float flickSpeed(float tipRate) { return -tipRate / 2.0f; }
 
 private:
     double fast_[2] = {-10, -10}, last_ = -10, began_ = 0;
