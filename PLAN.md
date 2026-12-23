@@ -610,3 +610,15 @@ assumed. The user has a Quest 3, so instead of guessing:
 To measure from the recordings: rest pose, reach and elbow room, where strokes bottom out below
 the head, swing speeds, release timing, climbing and tagging moves; and, from the second one,
 which hand movement goes with which Joy-Con signal. Then retune turnarm.cpp and test against it.
+
+### iPhone as a controller: first real data (2026-12-22)
+One 19 s CamTrackAR recording by the user (ARKit, 60 a second; tools/joycon_sim/read_hfcs.py):
+- Fast swings, 1.3-1.7 a second, up to 3.4 m/s and 600 degrees/s, 60 cm high: tracked smoothly.
+- Its weak spot is just after them: the position snaps back by about 15 cm in one frame (twice),
+  with smaller steps for 0.3 s, as ARKit corrects what drifted. Would have to be blended in.
+- Turning arms check: a fixed point plus an arm turned by the phone explains 81-85% of the fast
+  swings, 10 cm typical miss, but with a 32-39 cm arm: people swing from the elbow, not the shoulder.
+  One person, one recording: confirm with the Quest recordings before retuning turnarm.cpp.
+- CamTrackAR only records. ZIG SIM PRO (App Store, $3.99, last seen updated 2021) lists ARKit device
+  tracking over UDP as JSON at 60 a second. Own app: buildable on GitHub's Macs, but free Apple
+  signing lasts 7 days. Nothing chosen yet.
