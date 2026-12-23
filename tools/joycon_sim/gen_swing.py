@@ -1,5 +1,5 @@
 # Joy-Con sessions where the arm MOVES and the wrist TURNS separately -> 0x30 reports + truth.
-# usage: gen_swing.py strokes|single|slow|twist|still side seconds out.bin truth.csv [seed]
+# usage: gen_swing.py strokes|single|slow|twist|still|turn side seconds out.bin truth.csv [seed]
 import numpy as np, sys
 kind=sys.argv[1]; side=int(sys.argv[2]); T=float(sys.argv[3]); out,tout=sys.argv[4:6]
 rng=np.random.default_rng(int(sys.argv[6]) if len(sys.argv)>6 else 1)
@@ -24,6 +24,9 @@ yaw=sum(rad(rng.uniform(3,8))*np.sin(2*np.pi*rng.uniform(.1,.6)*t+rng.uniform(0,
 roll=sum(rad(rng.uniform(3,8))*np.sin(2*np.pi*rng.uniform(.1,.6)*t+rng.uniform(0,6)) for _ in range(3))
 env=ease((t-1)/.5)
 if kind=='twist': pitch=pitch+env*rad(50)*np.sin(2*np.pi*1.2*t); yaw=yaw+env*rad(35)*np.sin(2*np.pi*.9*t); roll=roll+env*rad(40)*np.sin(2*np.pi*1.5*t)
+if kind=='turn':   # turning arms: tip down and back by turns, triggers held; the hand itself wobbles about
+    pitch=pitch+env*rad(10-(30-40*np.cos(2*np.pi*1.3*(t-1)+np.pi*side))); press|=t>1.5; stroke[press]=0
+    P[:,0]+=env*.04*np.sin(2*np.pi*.7*t); P[:,1]+=env*.06*np.sin(2*np.pi*1.3*t+1); P[:,2]+=env*.08*np.sin(2*np.pi*1.3*t)
 if kind=='still': yaw*=.15; roll*=.15
 yaw=yaw*env; roll=roll*env; pitch=pitch+rad(-10)
 for j in range(5):   # tremor: turning, and about 0.02 g of shaking

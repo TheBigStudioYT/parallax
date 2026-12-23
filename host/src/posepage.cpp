@@ -60,8 +60,23 @@ void Launcher::openPoses() {
     poseGoto(poses_.has(0, PoseMap::Rest) ? int(PoseMap::kPoses) : 0);
 }
 
+// The same test space for the motion controllers: no webcam, nothing to set up.
+void Launcher::openArmTest() {
+    pose_ = PoseSetup{};
+    pose_.startedVr = !vr_.running();
+    if (pose_.startedVr && !vr_.start(hwnd_)) { showToast(L"Couldn't start the controls."); return; }
+    pose_.open = pose_.arms = true;
+    vr_.setTestSpace(true);
+    vr_.setGorillaMode(true);
+    pose_.map = poses_;
+    pose_.step = PoseMap::kPoses;
+    page_ = PagePoses;
+    scroll_ = 0;
+}
+
 void Launcher::closePoses() {
     pose_.open = false;
+    vr_.setTestSpace(false);
     vr_.setPoses(poses_, posesOn_);  // what was saved, not what was being tried
     vr_.setGorillaMode(gorillaSetting_ == 1 || (gorillaSetting_ == 0 && gorillaRunning_));
     if (pose_.startedVr) vr_.stop();
@@ -82,8 +97,7 @@ void Launcher::poseGoto(int step) {
     pose_.recent.clear();
     pose_.held.clear();
     pose_.problem.clear();
-    pose_.sim = GorillaSim{};
-    pose_.lastStep = 0;
+    vr_.setTestSpace(pose_.step == PoseMap::kPoses);
     pose_.farthest = 0;
     vr_.setPoses(pose_.map, pose_.map.has(0, PoseMap::Rest));
 }
@@ -96,6 +110,15 @@ void Launcher::poseCommand(int id) {
         saveSettings();
         return;
     }
+    if (id == IdArmTest) { openArmTest(); return; }
+    if (id == IdArmStyle || id == IdArmTurn) {
+        if (id == IdArmStyle) turnArms_ = !turnArms_;
+        else turnGain_ = (turnGain_ + 1) % kTurnGainCount;
+        vr_.setTurnArms(turnArms_, kTurnGains[turnGain_]);
+        saveSettings();
+        return;
+    }
+    if (id == IdArmRecenter) { vr_.recenter(); return; }
     if (!pose_.open) return;
     const bool testing = pose_.step == PoseMap::kPoses;
     if (id >= IdPoseStep) poseGoto(id - IdPoseStep);
@@ -108,7 +131,7 @@ void Launcher::poseCommand(int id) {
         for (int h = 0; h < 2; ++h) pose_.map.clear(h, PoseMap::Pose(pose_.step));
         poseGoto(pose_.step + 1);
     } else if (id == IdPoseReset) {
-        pose_.sim = GorillaSim{};
+        vr_.setTestSpace(true);
         pose_.farthest = 0;
     } else if (id == IdPoseReport) {
         savePoseReport();
@@ -139,13 +162,22 @@ void Launcher::updatePoses() {
     if (s.step == PoseMap::kPoses) {
         float at[2][3], ground = 0;
         if (vr_.handsNow(at, ground)) {
-            if (s.lastStep > 0) {
-                const float dt = std::min(float(now - s.lastStep), 0.05f);
-                s.sim.step(at, ground, dt);
-            }
-            s.lastStep = now;
+            s.sim = vr_.testSpace();
             s.farthest = std::max(s.farthest, std::hypot(s.sim.body[0], s.sim.body[2]));
-            if (fresh && s.report.size() < kReportMax) {
+            if (s.arms && s.report.size() < kReportMax) {
+                char b[256];
+                std::snprintf(b, sizeof(b), "%.3f", now);
+                s.report += b;
+                for (int h = 0; h < 2; ++h) {
+                    const JoyCons::State j = joycons_.state(h);
+                    std::snprintf(b, sizeof(b), " | %d %08x %.4f %.4f %.4f %.4f %.1f > %.3f %.3f %.3f %d", int(j.connected), unsigned(j.buttons),
+                                  double(j.rot[0]), double(j.rot[1]), double(j.rot[2]), double(j.rot[3]), double(vr_.armAngle(h)),
+                                  double(at[h][0]), double(at[h][1]), double(at[h][2]), int(s.sim.touch[h]));
+                    s.report += b;
+                }
+                std::snprintf(b, sizeof(b), " | %.2f %.2f %.2f\n", double(s.sim.body[0]), double(s.sim.body[1]), double(s.sim.body[2]));
+                s.report += b;
+            } else if (fresh && s.report.size() < kReportMax) {
                 char b[256];
                 std::snprintf(b, sizeof(b), "%.3f", now);
                 s.report += b;
@@ -227,7 +259,10 @@ void Launcher::savePoseReport() {
                   "Parallax hands report 1 (positions only, no pictures)\naspect %.3f fps %.1f gain %.2f reach-index %d drop-index %d arm-drop %.2f joycons %d%d\nposes ",
                   double(mocap_.aspect()), double(mocap_.fps()), double(mocapGain_), vrReach_, vrDrop_, double(vr_.armDrop()),
                   int(joycons_.state(0).connected), int(joycons_.state(1).connected));
-    const std::string out = head + pose_.map.save() + "\ntime | per hand: age across down near turn > x y z touching | body | fps\n" + pose_.report;
+    char arms[256];
+    std::snprintf(arms, sizeof(arms), "Parallax arms report 1\nps4 %d turning %d turn %.2f arm-drop %.2f\ntime | per hand: on buttons w x y z angle > x y z touching | body\n",
+                  int(joycons_.kind() == JoyCons::kKindPs4), int(turnArms_), double(kTurnGains[turnGain_]), double(vr_.armDrop()));
+    const std::string out = pose_.arms ? arms + pose_.report : head + pose_.map.save() + "\ntime | per hand: age across down near turn > x y z touching | body | fps\n" + pose_.report;
     PWSTR dl = nullptr;
     std::wstring name;
     bool ok = false;
@@ -235,7 +270,7 @@ void Launcher::savePoseReport() {
         SYSTEMTIME t;
         GetLocalTime(&t);
         wchar_t b[64];
-        swprintf(b, 64, L"hands-report-%02d%02d-%02d%02d%02d.txt", t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+        swprintf(b, 64, pose_.arms ? L"arms-report-%02d%02d-%02d%02d%02d.txt" : L"hands-report-%02d%02d-%02d%02d%02d.txt", t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
         name = b;
         HANDLE f = CreateFileW((std::wstring(dl) + L"\\" + name).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (f != INVALID_HANDLE_VALUE) {
@@ -352,8 +387,92 @@ void Launcher::drawGorilla(const D2D1_RECT_F& view, const float hand[2][3], floa
     target_->PopAxisAlignedClip();
 }
 
+// Your controllers' arms from the side, the gorilla, and the test space.
+void Launcher::drawArmTest(float x0, float w, float h) {
+    PoseSetup& s = pose_;
+    const float top = -scroll_;
+    const bool ps4 = joycons_.kind() == JoyCons::kKindPs4;
+    auto button = [&](const D2D1_RECT_F& b, const std::wstring& label, int id, bool primary) {
+        const bool hot = hover_ == id;
+        fill(b, hot ? (primary ? kTeal : kPanelHover) : primary ? kPanelHover : kPanel, 18);
+        text(label, b, fBodyCenter_, hot && primary ? kBg : kInk);
+        addHit(b, id);
+    };
+    text(L"Test my arms", rect(x0, top + 28, x0 + w - 140, top + 76), fTitle_, kInk);
+    text(L"Turn your controllers and watch your arms. The gorilla moves by Gorilla Tag's rules.", rect(x0, top + 76, x0 + w, top + 104), fBody_, kMuted);
+    button(rect(x0 + w - 120, top + 36, x0 + w, top + 72), L"Close", IdPoseBack, false);
+
+    const JoyCons::State pad[2] = {joycons_.state(0), joycons_.state(1)};
+    float y = top + 118;
+    const float gap = 16, dials = std::min(300.0f, (w - gap) * 0.34f), ph = std::clamp(h - 370.0f, 280.0f, 460.0f);
+    const float each = (ph - 12) / 2;
+    float hand[2][3] = {}, ground = 0;
+    vr_.handsNow(hand, ground);
+    for (int k = 0; k < 2; ++k) {
+        const D2D1_RECT_F box = rect(x0, y + float(k) * (each + 12), x0 + dials, y + float(k) * (each + 12) + each);
+        fill(box, kStage, 12);
+        const UINT32 color = k == 0 ? kTeal : kCoral;
+        text(k == 0 ? L"Left arm, from the side" : L"Right arm, from the side", rect(box.left + 14, box.top + 8, box.right - 10, box.top + 28), fSmall_, kInk);
+        const float arm = std::min(each * 0.50f, dials * 0.36f);
+        const D2D1_POINT_2F from = D2D1::Point2F((box.left + box.right) / 2, box.top + each * 0.36f);
+        const float floor = from.y + arm / 1.25f;
+        brush_->SetColor(D2D1::ColorF(0x3A4660));
+        target_->DrawLine(D2D1::Point2F(box.left + 14, floor), D2D1::Point2F(box.right - 14, floor), brush_, 2);
+        text(L"back", rect(box.left + 14, floor + 4, box.left + 70, floor + 22), fSmall_, kMuted);
+        text(L"front", rect(box.right - 46, floor + 4, box.right - 8, floor + 22), fSmall_, kMuted);
+        if (!pad[k].connected) {
+            text(L"not connected", rect(box.left + 14, box.bottom - 24, box.right - 14, box.bottom - 4), fSmall_, kCoral);
+            continue;
+        }
+        const float angle = vr_.armAngle(k) / 57.29578f;
+        const D2D1_POINT_2F to = D2D1::Point2F(from.x + arm * std::cos(angle), std::min(from.y + arm * std::sin(angle), floor));
+        brush_->SetColor(D2D1::ColorF(0x75625A));
+        target_->DrawLine(from, to, brush_, 12, round_);
+        target_->FillEllipse(D2D1::Ellipse(from, 10, 10), brush_);
+        brush_->SetColor(D2D1::ColorF(color));
+        target_->FillEllipse(D2D1::Ellipse(to, 9, 9), brush_);
+        if (s.sim.touch[k]) {
+            brush_->SetColor(D2D1::ColorF(color, 0.35f));
+            target_->FillEllipse(D2D1::Ellipse(to, 17, 17), brush_);
+        }
+    }
+    const D2D1_RECT_F ape = rect(x0 + dials + gap, y, x0 + w, y + ph);
+    drawGorilla(ape, hand, ground, s.sim.body, s.sim.touch, nullptr, true);
+    wchar_t b[96];
+    swprintf(b, 96, L"%.1f m from the start  (farthest %.1f m)", double(std::hypot(s.sim.body[0], s.sim.body[2])), double(s.farthest));
+    text(b, rect(ape.left + 14, ape.top + 8, ape.right - 14, ape.top + 30), fSmall_, kInk);
+    y += ph + 12;
+
+    const D2D1_RECT_F card = rect(x0, y, x0 + w, y + 206);
+    fill(card, kPanel, 14);
+    const float right = card.right - 24, bl = right - 190;
+    text(L"Run to the yellow posts", rect(card.left + 24, card.top + 14, bl - 16, card.top + 42), fHeading_, kInk);
+    const bool any = pad[0].connected || pad[1].connected;
+    const uint32_t triggers[2] = {pad[0].buttons & JoyCons::kZL, pad[1].buttons & JoyCons::kZR};
+    std::wstring status;
+    UINT32 color = kTeal;
+    if (!any) status = ps4 ? L"No PS4 controller connected. Pair one, or plug it in." : L"No Joy-Con connected. Press a button on one to wake it.", color = kCoral;
+    else if (!triggers[0] && !triggers[1]) status = ps4 ? L"Hold L2 and R2, then swing by turns." : L"Hold ZL and ZR, then swing by turns.", color = kYellow;
+    else status = L"Good. Keep the triggers held and keep swinging.";
+    text(status, rect(card.left + 24, card.top + 46, bl - 16, card.top + 70), fBodyStrong_, color);
+    text(turnArms_ ? L"1. Hold both like remotes, level, pointing at the screen, and click Recenter (or press Capture on a Joy-Con, the "
+                     L"touchpad on a PS4 controller).\n2. Hold the triggers. Tip one down and toward you while the other comes back up. "
+                     L"Faster = further.\n3. Point left or right to steer. Tip both up to reach high.\n\nToo much or too little movement? "
+                     L"Change Arm turn."
+                   : L"The turning arms are off: this shows the older ones. Switch below to compare.",
+         rect(card.left + 24, card.top + 76, bl - 16, card.bottom - 8), fSmallWrap_, kMuted);
+    button(rect(bl, card.top + 12, right, card.top + 44), L"Recenter", IdArmRecenter, true);
+    swprintf(b, 96, L"Arm turn %.4gx", double(kTurnGains[turnGain_]));
+    button(rect(bl, card.top + 50, right, card.top + 82), b, IdArmTurn, false);
+    button(rect(bl, card.top + 88, right, card.top + 120), turnArms_ ? L"Arms: turning" : ps4 ? L"Arms: classic" : L"Arms: copy moves", IdArmStyle, false);
+    button(rect(bl, card.top + 126, right, card.top + 158), L"Back to the start", IdPoseReset, false);
+    button(rect(bl, card.top + 164, right, card.top + 196), L"Save a report", IdPoseReport, false);
+    maxScroll_ = std::max(0.0f, y + 206 + 24 + scroll_ - h);
+}
+
 void Launcher::drawPoses(float x0, float w, float h) {
     updatePoses();
+    if (pose_.arms) { drawArmTest(x0, w, h); return; }
     PoseSetup& s = pose_;
     const double now = nowSeconds();
     const bool testing = s.step == PoseMap::kPoses;

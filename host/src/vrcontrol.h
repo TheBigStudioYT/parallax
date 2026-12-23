@@ -24,6 +24,7 @@
 #include <thread>
 #include <vector>
 
+#include "gorillasim.h"
 #include "joycon.h"
 #include "mocap.h"
 #include "posemap.h"
@@ -65,6 +66,13 @@ public:
     void setArmDrop(float m) { armDrop_ = std::clamp(m, 0.0f, 1.0f); }
     float armDrop() const { return armDrop_; }
     bool gorillaMode() const { return gorilla_; }
+    // Turning arms: a controller only gives its rotation. The hand swings round the shoulder
+    // like the end of an arm: level = in front of you, tipped down = on the ground, further =
+    // behind you. Off: Joy-Cons copy how far you move, PS4 pads reach by tipping. `gain`: how
+    // many degrees the arm swings for each one you turn.
+    void setTurnArms(bool on, float gain) { turnArms_ = on, turnGain_ = std::clamp(gain, 0.75f, 3.0f); }
+    // Where that arm points now, in degrees: 0 = ahead, 90 = down, 180 = behind. Any thread.
+    float armAngle(int hand) const { return armAngle_[hand]; }
     static constexpr int kJoyAimMin = -60, kJoyAimMax = 90;
     // How far below your head a hand goes when you touch its zone (metres). Games like
     // Gorilla Tag hold your body up on your hands, so this is roughly how high you stand.
@@ -85,6 +93,16 @@ public:
     // Where the hands are right now, as SteamVR gets them (metres, standing space), and the
     // height of the ground they reach. For the launcher's gorilla. False while stopped.
     bool handsNow(float out[2][3], float& ground) const;
+    // The launcher's test space: a gorilla moved by these hands, 90 steps a second whatever the
+    // screen does. Starts over when turned on.
+    void setTestSpace(bool on) {
+        std::lock_guard<std::mutex> lock(nowMutex_);
+        testing_ = on, test_ = GorillaSim{};
+    }
+    GorillaSim testSpace() const {
+        std::lock_guard<std::mutex> lock(nowMutex_);
+        return test_;
+    }
     // Where a pose puts a hand (the same space, facing ahead).
     void posePlace(int hand, const PoseMap::Blend& b, float out[3]) const;
 
@@ -134,11 +152,16 @@ private:
     PoseMap poses_;              // guarded by mutex_, like the next two
     bool posesOn_ = false;
     unsigned posesVersion_ = 0;
-    mutable std::mutex nowMutex_;  // guards now_
+    mutable std::mutex nowMutex_;  // guards the next three
+    bool testing_ = false;
+    GorillaSim test_;
     float now_[2][3] = {};
     std::atomic<float> mocapGain_{1.0f};
     std::atomic<int> joyAim_{20};
     std::atomic<bool> gorilla_{false};
     std::atomic<float> armDrop_{0.35f};
+    std::atomic<bool> turnArms_{true};
+    std::atomic<float> turnGain_{1.5f};
+    std::atomic<float> armAngle_[2] = {0, 0};
     std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f}, aimTilt_{0.0f}, handDrop_{0.55f};
 };

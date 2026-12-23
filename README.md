@@ -80,6 +80,9 @@ zip).
   when you push, and launches are gentler.
 - **Mic overlay** (v0.8.14): a mic button and a level meter in the top-right corner while
   the controls are on. Click it or press Ctrl+M to mute / unmute your mic for voice chat.
+- **Turning arms** (v0.11.0): Joy-Cons and PS4 controllers swing your hands around your shoulders,
+  using only how you turn them. Hold the triggers and swing by turns to run. Try it in
+  Virtual headset > card 5 > Test my arms (no webcam needed).
 - **My poses** (v0.10.0): Virtual headset > card 4 > Set up my poses. Hold a comfortable pose for
   each direction, see what the gorilla does with it, and try it in a small test space.
 - **Joy-Cons + webcam** (v0.9.1): with both on, the Joy-Cons give fast swings and turning, and

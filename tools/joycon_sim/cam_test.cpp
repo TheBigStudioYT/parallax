@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <random>
@@ -58,7 +59,7 @@ int walk(HWND w, char** a) {
     const bool lift = !strcmp(a[2], "lift"); m.aspect_ = 4 / 3.f; m.running_ = true; vr.setMocap(&m);
     if (!strcmp(a[3], "poses")) setPoses();
     m.hands_[0].seen = m.hands_[1].seen = false;
-    vr.setGorillaMode(true); if (!vr.start(w)) return 1; FILE* out = fopen(a[4], "w");
+    vr.setGorillaMode(true); vr.setTurnArms(getenv("TURN") != nullptr, 1.5f); if (!vr.start(w)) return 1; FILE* out = fopen(a[4], "w");
     std::deque<Shot> shots; const double begin = JoyCons::nowSeconds(); double frame = 0, sample = 0, last = 0; bool on = false; double back = 0;
     for (;;) {
         const double t = JoyCons::nowSeconds() - begin; if (t > 12) break;
@@ -87,7 +88,7 @@ int gorilla(HWND w, char** a) {
     const bool cam = strcmp(a[2], "nocam") != 0; FILE* rep[2] = {fopen(a[3], "rb"), fopen(a[5], "rb")}; Rows truth[2] = {load(a[4]), load(a[6])};
     FILE* out = fopen(a[7], "w"); m.aspect_ = 4 / 3.f; if (cam) m.running_ = true, vr.setMocap(&m);
     if (!strcmp(a[2], "poses")) setPoses();
-    j.running_ = true; vr.setJoyCons(&j); vr.setGorillaMode(true); if (!vr.start(w)) return 1;
+    j.running_ = true; vr.setJoyCons(&j); vr.setGorillaMode(true); vr.setTurnArms(getenv("TURN") != nullptr, 1.5f); if (!vr.start(w)) return 1;
     std::deque<Shot> shots; size_t n[2] = {0, 0}; uint8_t r[49]; double frame = 0, sample = 0, last = 0; int crossed = 0, frames = 0; float nearest = 9;
     float should[2] = {0, 0}, worstBack = 0; const double begin = JoyCons::nowSeconds(), T = std::min(truth[0].back()[0], truth[1].back()[0]) - .3; bool centred = false;
     for (;;) {
@@ -130,7 +131,7 @@ int main(int argc, char** a) {
         while (fgets(line, 256, t)) { std::array<float, 4> v; sscanf(line, "%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3]); truth.push_back(v); }
         j.running_ = true; vr.setJoyCons(&j);
     }
-    vr.setGorillaMode(false); if (!vr.start(w)) return 1;
+    vr.setGorillaMode(false); vr.setTurnArms(false, 1); if (!vr.start(w)) return 1;
     std::deque<Shot> shots; std::vector<std::array<float, 3>> got, want;
     const double begin = JoyCons::nowSeconds(); double frame = 0, sample = 0; size_t n = 0; const float sx = side ? .2f : -.2f;
     const double T = smooth ? 8 : std::min(19.0, truth.back()[0] - .5);

@@ -13,7 +13,7 @@ JoyCons j; VrControl vr;
 int main(int, char** v) {
     const int side = atoi(v[2]); FILE* f = fopen(v[3], "rb"); const double T = atof(v[4]);
     HWND w = CreateWindowW(L"STATIC", L"t", 0, 0, 0, 10, 10, nullptr, nullptr, nullptr, nullptr);
-    j.running_ = true; vr.setJoyCons(&j); vr.setGorillaMode(true);
+    j.running_ = true; vr.setJoyCons(&j); vr.setGorillaMode(true); vr.setTurnArms(getenv("TURN") != nullptr, 1.5f);
     if (!vr.start(w)) return 1;
     uint8_t r[49]; double due = JoyCons::nowSeconds(), begin = due, lastStep = due; bool centred = false;
     float farthest = 0, rest[3] = {}, lastPos = 0; int changes = 0, loops = 0; float jump = 0;

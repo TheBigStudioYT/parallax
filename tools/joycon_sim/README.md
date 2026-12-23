@@ -30,3 +30,7 @@ Joy-Cons through `VrControl`, also playing by the game's rules (`gtag_rules.h`).
 
 `mocap_fake.cpp` replaces `host/src/mocap.cpp` in a test build of the app: a pretend person, told
 what to do by `C:\\pose.txt`, for clicking through the My poses page.
+
+Turning arms (v0.11.0): `turn_test.cpp` feeds rotations only; `gen_swing.py turn` makes raw reports for
+`cam_test gorilla nocam`. The older tests turn these arms off unless `TURN` is set. `joycon_fake.cpp`
+replaces `host/src/joycon.cpp` in a test build of the app (`C:\\pads.txt`: 0 = level, 1 = running).

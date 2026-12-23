@@ -65,6 +65,7 @@ private:
         IdCamToggle, IdCamPick, IdCamGain, IdCamFlip, IdCamSharp, IdJoyRecenter, IdJoyAim, IdJoySettings, IdJoyKind,
         IdQuickStart, IdRestart, IdUpdate, IdGorilla, IdMicOverlay, IdJoyRecord,
         IdPoses, IdPosesUse, IdPoseBack, IdPoseNext, IdPoseRedo, IdPoseSkip, IdPoseSave, IdPoseReset, IdPoseReport,
+        IdArmTest, IdArmStyle, IdArmTurn, IdArmRecenter,
         IdPoseStep = 400,  // + PoseMap::Pose, or kPoses for the test space
         IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
@@ -245,6 +246,7 @@ private:
     // then try it in a small test space.
     struct PoseSetup {
         enum Phase { Show, Hold, Check };
+        bool arms = false;  // testing the controllers' arms instead: no webcam, no poses
         bool open = false, startedVr = false, saved = false, changed = false;
         int step = 0;  // PoseMap::Pose, or kPoses = the test space
         Phase phase = Show;
@@ -256,14 +258,19 @@ private:
         double seenAt[2] = {-100, -100};
         PoseMap::Look look[2]{};
         std::wstring problem;   // why this pose won't work well
-        GorillaSim sim;
-        double lastStep = 0;
+        GorillaSim sim;        // copied from vr_ each frame
         float farthest = 0;
         std::string report;     // what the test space measured, to send when it feels wrong
     } pose_;
     PoseMap poses_;             // the saved ones
     bool posesOn_ = false;
     void openPoses();
+    void openArmTest();
+    void drawArmTest(float x0, float w, float h);
+    bool turnArms_ = true;  // controllers: rotation swings the arm round the shoulder
+    int turnGain_ = 2;      // index into kTurnGains
+    static constexpr float kTurnGains[] = {1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f};
+    static constexpr int kTurnGainCount = 6;
     void closePoses();
     void leavePoses();
     void poseCommand(int id);

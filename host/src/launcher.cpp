@@ -42,9 +42,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.10.0";
+const wchar_t* kVersion = L"v0.11.0";
 // Lets Update read the version of a downloaded copy.
-__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.10.0";
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.11.0";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -754,7 +754,7 @@ void Launcher::onCommand(int id, bool rightButton) {
         return;
     }
 
-    if ((id >= IdPoses && id <= IdPoseReport) || (id >= IdPoseStep && id <= int(IdPoseStep) + int(PoseMap::kPoses))) {
+    if ((id >= IdPoses && id <= IdArmRecenter) || (id >= IdPoseStep && id <= int(IdPoseStep) + int(PoseMap::kPoses))) {
         poseCommand(id);
         invalidate();
         return;
@@ -1360,6 +1360,9 @@ void Launcher::loadSettings() {
         joySet_.armDrop = std::clamp(readF(L"ArmLowerOffset", 0.35f), 0.0f, 1.0f);
         applyJoySettings();
     }
+    turnArms_ = GetPrivateProfileIntW(L"JoyCon", L"TurnArms", 1, library::settingsFile().c_str()) != 0;
+    turnGain_ = std::clamp(int(GetPrivateProfileIntW(L"JoyCon", L"TurnGain", 2, library::settingsFile().c_str())), 0, kTurnGainCount - 1);
+    vr_.setTurnArms(turnArms_, kTurnGains[turnGain_]);
     joycons_.setKind(GetPrivateProfileIntW(L"JoyCon", L"Controller", 0, library::settingsFile().c_str()));
     micOverlay_ = GetPrivateProfileIntW(L"VR", L"MicOverlay", 1, library::settingsFile().c_str()) != 0;
     gorillaSetting_ = std::clamp(int(GetPrivateProfileIntW(L"JoyCon", L"GorillaMode", 0, library::settingsFile().c_str())), 0, 2);
@@ -1402,6 +1405,8 @@ void Launcher::saveSettings() {
         WritePrivateProfileStringW(L"JoyCon", L"StickDeadZone", std::to_wstring(joySet_.deadZone).c_str(), file.c_str());
     }
     WritePrivateProfileStringW(L"JoyCon", L"Aim", std::to_wstring(vr_.joyAim()).c_str(), library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"JoyCon", L"TurnArms", turnArms_ ? L"1" : L"0", library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"JoyCon", L"TurnGain", std::to_wstring(turnGain_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"VR", L"MicOverlay", micOverlay_ ? L"1" : L"0", library::settingsFile().c_str());
     WritePrivateProfileStringW(L"JoyCon", L"GorillaMode", std::to_wstring(gorillaSetting_).c_str(),
                                library::settingsFile().c_str());
@@ -2232,7 +2237,7 @@ void Launcher::drawVr(float x0, float w, float h) {
     // 5. Motion controllers: Joy-Cons or PS4 controllers.
     {
         const bool ps4 = joycons_.kind() == JoyCons::kKindPs4;
-        D2D1_RECT_F c5 = rect(x0, top + y, x0 + w, top + y + (ps4 ? 196 : 240));
+        D2D1_RECT_F c5 = rect(x0, top + y, x0 + w, top + y + (ps4 ? 328 : 372));
         fill(c5, kPanel, 14);
         const JoyCons::State L = joycons_.state(0), R = joycons_.state(1);
         const bool any = L.connected || R.connected;
@@ -2255,6 +2260,12 @@ void Launcher::drawVr(float x0, float w, float h) {
         text(ps4 ? line(L"Left hand (green light)", L) + L"\n" + line(L"Right hand (magenta light)", R)
                  : line(L"Left Joy-Con", L) + L"\n" + line(L"Right Joy-Con", R),
              rect(c5.left + 26, c5.top + 54, c5.right - 220, c5.top + 98), fSmallWrap_, any ? kInk : kMuted);
+        if (turnArms_ && !(recordStart_ && !ps4))
+            text(L"Only turning counts: your hand swings around your shoulder like the end of an arm. Hold it level: the hand "
+                 L"is in front. Tip it down: the hand is on the ground. Tip it further, toward you: the hand is behind you. To "
+                 L"run, hold both triggers and swing by turns; hands lift by themselves on the way forward. Point left or right to "
+                 L"steer, up to reach up.",
+                 rect(c5.left + 26, c5.top + 100, c5.right - 220, c5.top + 184), fSmallWrap_, kInk);
         if (recordStart_ && !ps4)
             text(recordPrompt(), rect(c5.left + 26, c5.top + 104, c5.right - 220, c5.bottom - 10), fHeadingWrap_, kInk);
         else text(ps4 ? L"Plug them in by USB, or pair: hold Share + PS until the light flashes, then Windows Settings > "
@@ -2265,21 +2276,26 @@ void Launcher::drawVr(float x0, float w, float h) {
                    L"swaps hands, Circle/Square tilt the laser, D-pad down/up lowers/raises the arms. Gorilla Tag mode: R2/L2 grab, and a hand only touches the "
                    L"ground while you hold its trigger."
                  : L"Pair each one in Windows Settings > Bluetooth > Add device (hold the small button on its side "
-                   L"rail until the lights run). Hold them like remotes, top end forward, and swing your arms: your hands "
-                   L"move as far as yours do, turning only turns them, and they rest at your sides. ZL/ZR trigger, "
+                   L"rail until the lights run). Hold them like remotes, top end forward. ZL/ZR trigger, "
                    L"L/R grip, left stick moves, right stick turns and looks, Home = game menu (hold: recentre), "
                    L"Capture recentres, SR/SL laser up/down, left D-pad down/right: arms lower/higher. Gorilla Tag "
-                   L"mode: hold ZR/ZL and pull back to push off. Webcam on (card 4): it keeps your hands where they really are, so keep both in view.",
-             rect(c5.left + 26, c5.top + 100, c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
+                   L"mode: hold ZR/ZL and swing back to push off.",
+             rect(c5.left + 26, c5.top + (turnArms_ ? 166 : 100), c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
         button(rect(c5.right - 196, c5.top + 56, c5.right - 24, c5.top + 92), L"Recenter", IdJoyRecenter, false);
         wchar_t jaim[64];
         swprintf(jaim, 64, L"Laser angle %d\u00B0", vr_.joyAim());
         button(rect(c5.right - 196, c5.top + 100, c5.right - 24, c5.top + 136), jaim, IdJoyAim, false);
         button(rect(c5.right - 196, c5.top + 144, c5.right - 24, c5.top + 180), L"Settings\u2026", IdJoySettings, false);
+        button(rect(c5.right - 196, c5.top + 188, c5.right - 24, c5.top + 224),
+               turnArms_ ? L"Arms: turning" : ps4 ? L"Arms: classic" : L"Arms: copy moves", IdArmStyle, false);
+        wchar_t turnText[64];
+        swprintf(turnText, 64, L"Arm turn %.4gx", kTurnGains[turnGain_]);
+        button(rect(c5.right - 196, c5.top + 232, c5.right - 24, c5.top + 268), turnText, IdArmTurn, false);
+        button(rect(c5.right - 196, c5.top + 276, c5.right - 24, c5.top + 312), L"Test my arms", IdArmTest, true);
         if (!ps4)
-            button(rect(c5.right - 196, c5.top + 188, c5.right - 24, c5.top + 224),
+            button(rect(c5.right - 196, c5.top + 320, c5.right - 24, c5.top + 356),
                    recordStart_ ? L"Stop recording" : L"Record motion", IdJoyRecord, recordStart_ != 0);
-        y += ps4 ? 208 : 252;
+        y += ps4 ? 340 : 384;
     }
 
     // Keys, and a fair-play note.

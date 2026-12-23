@@ -562,3 +562,18 @@ game's movement rules; any pose can be redone. "Save a report" writes positions 
 Recenter = "I'm in my rest pose now". Joy-Cons use the blend for the webcam's part.
 Tests: cam_test walk / gorilla poses; mocap_fake.cpp replaces the webcam to click through the UI.
 Still no recording from a real setup.
+
+### v0.11.0: turning arms
+Webcam hands were given up on by the user; the user's idea instead: controllers give only rotation,
+and each hand turns round an origin. The origin is the shoulder (VrControl::setTurnArms, on by
+default for Joy-Cons and PS4 pads; the older arms stay behind a button).
+- Arm angle = 35 degrees below ahead when level, plus Arm turn (1.5) x the tip. The arm is 1.25 x
+  the shoulder's height, so its lower part sweeps about 0.9 m of ground. Heading steers.
+- Held trigger: on the ground while swinging back, lifted by itself 6 degrees into the swing
+  forward. No position is measured, so nothing drifts but the heading (auto-centred as before).
+- Simulated (turn_test.cpp): 37 m in 6 s, heading within 5 degrees of where both point, never
+  backward, 0 m from only twisting. Raw Joy-Con reports with sensor errors (gen_swing.py turn,
+  cam_test gorilla nocam with TURN=1): 200 m in 40 s, 5 degrees off.
+- Tipping UP while pulling back (as in the old "strokes" data) lifts the hand: it must be tipped down.
+- Test my arms: the test space without a webcam. The sim runs in VrControl at 90 steps a second;
+  run by the screen's frames it showed 2.8 m where the game would give over 20.
