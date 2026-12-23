@@ -688,7 +688,12 @@ void VrControl::loop() {
                 if (down & (JoyCons::kArmDown | (h == 0 ? JoyCons::kDown : 0))) setArmDrop(armDrop_ + 0.05f);
                 if (down & (JoyCons::kArmUp | (h == 0 ? JoyCons::kRight : 0))) setArmDrop(armDrop_ - 0.05f);
                 if (jc[h].epoch != jcEpoch[h]) jcCentered[h] = false, jcEpoch[h] = jc[h].epoch;
-                if (pressed) poseRecentre[h] = true;
+                if (pressed) {
+                    // Both hands, whichever was pressed: centring only one left the other
+                    // pointing where it happened to face when it connected.
+                    poseRecentre[h] = true;
+                    recenterRequested_ = true;
+                }
                 if (!jcCentered[h] || pressed || recenterAll) {
                     const float fwd[3] = {0, 0, -1};
                     float f[3];
@@ -789,6 +794,7 @@ void VrControl::loop() {
                 TurnArm& a = turnArm[h];
                 a.update(h, in, dt);
                 armAngle_[h] = a.angle * 180.0f / kPi;
+                armHeading_[h] = in.heading * 180.0f / kPi;
                 if (jcMotion[1 - h])  // the arms never cross, wherever they point
                     a.side = h == 0 ? std::min(a.side, turnArm[1].side - 0.12f) : std::max(a.side, turnArm[0].side + 0.12f);
                 float target[3];

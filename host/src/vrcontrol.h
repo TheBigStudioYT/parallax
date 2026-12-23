@@ -75,6 +75,7 @@ public:
     }
     // Where that arm points now, in degrees: 0 = ahead, 90 = down, 180 = behind. Any thread.
     float armAngle(int hand) const { return armAngle_[hand]; }
+    float armHeading(int hand) const { return armHeading_[hand]; }  // degrees, + = right
     static constexpr int kJoyAimMin = -60, kJoyAimMax = 90;
     // How far below your head a hand goes when you touch its zone (metres). Games like
     // Gorilla Tag hold your body up on your hands, so this is roughly how high you stand.
@@ -165,6 +166,6 @@ private:
     std::atomic<bool> turnArms_{true};
     std::atomic<float> turnGain_{1.5f};
     std::atomic<ArmLayers> layers_{ArmLayers{}};
-    std::atomic<float> armAngle_[2] = {0, 0};
+    std::atomic<float> armAngle_[2] = {0, 0}, armHeading_[2] = {0, 0};
     std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f}, aimTilt_{0.0f}, handDrop_{0.55f};
 };

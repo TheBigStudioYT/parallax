@@ -181,8 +181,8 @@ void Launcher::updatePoses() {
                 s.report += b;
                 for (int h = 0; h < 2; ++h) {
                     const JoyCons::State j = joycons_.state(h);
-                    std::snprintf(b, sizeof(b), " | %d %08x %.4f %.4f %.4f %.4f %.1f > %.3f %.3f %.3f %d", int(j.connected), unsigned(j.buttons),
-                                  double(j.rot[0]), double(j.rot[1]), double(j.rot[2]), double(j.rot[3]), double(vr_.armAngle(h)),
+                    std::snprintf(b, sizeof(b), " | %d %08x %.4f %.4f %.4f %.4f %.1f %.1f > %.3f %.3f %.3f %d", int(j.connected), unsigned(j.buttons),
+                                  double(j.rot[0]), double(j.rot[1]), double(j.rot[2]), double(j.rot[3]), double(vr_.armAngle(h)), double(vr_.armHeading(h)),
                                   double(at[h][0]), double(at[h][1]), double(at[h][2]), int(s.sim.touch[h]));
                     s.report += b;
                 }
@@ -271,7 +271,7 @@ void Launcher::savePoseReport() {
                   double(mocap_.aspect()), double(mocap_.fps()), double(mocapGain_), vrReach_, vrDrop_, double(vr_.armDrop()),
                   int(joycons_.state(0).connected), int(joycons_.state(1).connected));
     char arms[256];
-    std::snprintf(arms, sizeof(arms), "Parallax arms report 1\nps4 %d turning %d turn %.2f arm-drop %.2f\ntime | per hand: on buttons w x y z angle > x y z touching | body\n",
+    std::snprintf(arms, sizeof(arms), "Parallax arms report 1\nps4 %d turning %d turn %.2f arm-drop %.2f\ntime | per hand: on buttons w x y z angle heading > x y z touching | body\n",
                   int(joycons_.kind() == JoyCons::kKindPs4), int(turnArms_), double(kTurnGains[turnGain_]), double(vr_.armDrop()));
     const std::string out = pose_.arms ? arms + pose_.report : head + pose_.map.save() + "\ntime | per hand: age across down near turn > x y z touching | body | fps\n" + pose_.report;
     PWSTR dl = nullptr;
@@ -499,6 +499,11 @@ void Launcher::drawArmTest(float x0, float w, float h) {
             text(L"not connected", rect(box.left + 14, box.bottom - 24, box.right - 14, box.bottom - 4), fSmall_, kCoral);
             continue;
         }
+        if (turnArms_) {
+            const int turned = int(std::lround(vr_.armHeading(k)));
+            const std::wstring way = std::abs(turned) < 8 ? L"points ahead" : L"points " + std::to_wstring(std::abs(turned)) + (turned > 0 ? L"\u00B0 right" : L"\u00B0 left");
+            text(way, rect(box.left + 14, box.bottom - 24, box.right - 14, box.bottom - 4), fSmall_, std::abs(turned) > 30 ? kYellow : kMuted);
+        }
         const float angle = vr_.armAngle(k) / 57.29578f;
         const D2D1_POINT_2F to = D2D1::Point2F(from.x + arm * std::cos(angle), std::min(from.y + arm * std::sin(angle), floor));
         brush_->SetColor(D2D1::ColorF(0x75625A));
@@ -533,6 +538,8 @@ void Launcher::drawArmTest(float x0, float w, float h) {
     else if (s.test == GorillaSim::Tag) status = L"Point at the ball and punch.";
     else if (!triggers[0] && !triggers[1]) status = std::wstring(L"Hold ") + both + (s.test == GorillaSim::Climb ? L" while pointing up." : L", then swing by turns."), color = kYellow;
     else status = s.test == GorillaSim::Climb ? L"Pull one down while the other reaches up." : L"Good. Keep the triggers held and keep swinging.";
+    if (turnArms_ && pad[0].connected && pad[1].connected && std::fabs(vr_.armHeading(0) - vr_.armHeading(1)) > 35)
+        status = L"Your hands point different ways. Hold both forward, side by side, and click Recenter.", color = kYellow;
     text(status, rect(card.left + 24, card.top + 46, bl - 16, card.top + 70), fBodyStrong_, color);
     if (!turnArms_) how = L"The turning arms are off: this shows the older ones. Switch at the right to compare.";
     else if (s.test == GorillaSim::Climb)

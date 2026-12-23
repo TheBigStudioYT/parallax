@@ -629,3 +629,9 @@ One 19 s CamTrackAR recording by the user (ARKit, 60 a second; tools/joycon_sim/
   controller in fast play. Turning about a fixed point missed by 12 cm on the same swings (35 cm
   arm), 5 cm once the phone's own drift is taken out: the elbow-centred turning arms look as good
   and need no phone. Next: the Quest recordings, then move the arms' origin to the elbow.
+
+### v0.13.1: recentring one hand left the other turned
+Reported: the left hand runs well, the right one's rotation differs. Capture (and a PS4 pad's own
+touchpad) recentred only its own hand, while the instructions said to press just that. Any
+recentre now does both. Test my arms shows where each hand points and warns if they differ by 35
+degrees; the arms report has each hand's heading. Whether this was all of it: to be confirmed.
