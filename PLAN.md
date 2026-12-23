@@ -622,3 +622,9 @@ One 19 s CamTrackAR recording by the user (ARKit, 60 a second; tools/joycon_sim/
 - CamTrackAR only records. ZIG SIM PRO (App Store, $3.99, last seen updated 2021) lists ARKit device
   tracking over UDP as JSON at 60 a second. Own app: buildable on GitHub's Macs, but free Apple
   signing lasts 7 days. Nothing chosen yet.
+- Tape test (second recording): after 5 s of fast swings the phone, back on its tape, read 16 cm
+  away, 11 cm of it height, and turned 11 degrees, after correcting itself by some 40 cm in steps.
+  Slow pushes had no jumps (not checked against the tape). So ARKit is no substitute for a VR
+  controller in fast play. Turning about a fixed point missed by 12 cm on the same swings (35 cm
+  arm), 5 cm once the phone's own drift is taken out: the elbow-centred turning arms look as good
+  and need no phone. Next: the Quest recordings, then move the arms' origin to the elbow.
