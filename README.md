@@ -80,6 +80,10 @@ zip).
   when you push, and launches are gentler.
 - **Mic overlay** (v0.8.14): a mic button and a level meter in the top-right corner while
   the controls are on. Click it or press Ctrl+M to mute / unmute your mic for voice chat.
+- **Arm layers** (v0.12.0): on top of the turning arms: punch to reach, slam both hands to jump, hold
+  the triggers pointing up to climb, and faster swings push harder. Elbows stay bent and only a
+  held trigger holds on. Try them in Test my arms: Run, Climb, Tag, Tunnel. Update the SteamVR driver
+  (card 1) for climbing.
 - **Turning arms** (v0.11.0): Joy-Cons and PS4 controllers swing your hands around your shoulders,
   using only how you turn them. Hold the triggers and swing by turns to run. Try it in
   Virtual headset > card 5 > Test my arms (no webcam needed).

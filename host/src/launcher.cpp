@@ -42,9 +42,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.11.0";
+const wchar_t* kVersion = L"v0.12.0";
 // Lets Update read the version of a downloaded copy.
-__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.11.0";
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.12.0";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -754,7 +754,7 @@ void Launcher::onCommand(int id, bool rightButton) {
         return;
     }
 
-    if ((id >= IdPoses && id <= IdArmRecenter) || (id >= IdPoseStep && id <= int(IdPoseStep) + int(PoseMap::kPoses))) {
+    if ((id >= IdPoses && id <= IdTestTunnel) || (id >= IdPoseStep && id <= int(IdPoseStep) + int(PoseMap::kPoses))) {
         poseCommand(id);
         invalidate();
         return;
@@ -1362,7 +1362,11 @@ void Launcher::loadSettings() {
     }
     turnArms_ = GetPrivateProfileIntW(L"JoyCon", L"TurnArms", 1, library::settingsFile().c_str()) != 0;
     turnGain_ = std::clamp(int(GetPrivateProfileIntW(L"JoyCon", L"TurnGain", 2, library::settingsFile().c_str())), 0, kTurnGainCount - 1);
-    vr_.setTurnArms(turnArms_, kTurnGains[turnGain_]);
+    {
+        const int on = int(GetPrivateProfileIntW(L"JoyCon", L"Layers", 15, library::settingsFile().c_str()));
+        layers_ = {(on & 1) != 0, (on & 2) != 0, (on & 4) != 0, (on & 8) != 0};
+    }
+    vr_.setTurnArms(turnArms_, kTurnGains[turnGain_], layers_);
     joycons_.setKind(GetPrivateProfileIntW(L"JoyCon", L"Controller", 0, library::settingsFile().c_str()));
     micOverlay_ = GetPrivateProfileIntW(L"VR", L"MicOverlay", 1, library::settingsFile().c_str()) != 0;
     gorillaSetting_ = std::clamp(int(GetPrivateProfileIntW(L"JoyCon", L"GorillaMode", 0, library::settingsFile().c_str())), 0, 2);
@@ -1406,6 +1410,9 @@ void Launcher::saveSettings() {
     }
     WritePrivateProfileStringW(L"JoyCon", L"Aim", std::to_wstring(vr_.joyAim()).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"JoyCon", L"TurnArms", turnArms_ ? L"1" : L"0", library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"JoyCon", L"Layers",
+                               std::to_wstring(layers_.reach * 1 + layers_.jump * 2 + layers_.climb * 4 + layers_.power * 8).c_str(),
+                               library::settingsFile().c_str());
     WritePrivateProfileStringW(L"JoyCon", L"TurnGain", std::to_wstring(turnGain_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"VR", L"MicOverlay", micOverlay_ ? L"1" : L"0", library::settingsFile().c_str());
     WritePrivateProfileStringW(L"JoyCon", L"GorillaMode", std::to_wstring(gorillaSetting_).c_str(),
@@ -2263,8 +2270,8 @@ void Launcher::drawVr(float x0, float w, float h) {
         if (turnArms_ && !(recordStart_ && !ps4))
             text(L"Only turning counts: your hand swings around your shoulder like the end of an arm. Hold it level: the hand "
                  L"is in front. Tip it down: the hand is on the ground. Tip it further, toward you: the hand is behind you. To "
-                 L"run, hold both triggers and swing by turns; hands lift by themselves on the way forward. Point left or right to "
-                 L"steer, up to reach up.",
+                 L"run, hold both triggers and swing by turns, faster = harder. Punch to reach further, slam both hands down to jump, "
+                 L"press a trigger while pointing up to climb. Try each one in Test my arms.",
                  rect(c5.left + 26, c5.top + 100, c5.right - 220, c5.top + 184), fSmallWrap_, kInk);
         if (recordStart_ && !ps4)
             text(recordPrompt(), rect(c5.left + 26, c5.top + 104, c5.right - 220, c5.bottom - 10), fHeadingWrap_, kInk);

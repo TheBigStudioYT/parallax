@@ -7,7 +7,9 @@ extern "C" {
 }
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
+#include <utility>
 
 namespace {
 // Joy-Cons: measured swings come out a little short (tools/joycon_sim), and people swing less
@@ -282,7 +284,7 @@ void VrControl::write(const vrlink::State& s) {
     MemoryBarrier();
     const uint64_t driverTick = shared_->driverTick;
     uint32_t sequence = shared_->sequence;
-    std::memcpy(shared_, &s, sizeof(s));
+    std::memcpy(shared_, &s, offsetof(vrlink::State, buzzes));  // the rest is the driver's
     shared_->sequence = sequence;
     shared_->driverTick = driverTick;
     MemoryBarrier();
@@ -296,11 +298,9 @@ constexpr float kSlamLength = 1.2f;     // and this far (m)
 
 constexpr float kHeadHeight = 1.1f;
 
-// Turning arms (setTurnArms).
-constexpr float kArmLevel = 0.61f;     // controller level: the arm hangs 35 degrees below ahead
-constexpr float kArmLonger = 1.25f;    // arm length over shoulder height: how long it sweeps the ground
-constexpr float kArmLift = 0.105f;     // rad: swinging this far forward lifts the hand...
-constexpr float kArmPlant = 0.07f;     // ... and this far back puts it down again
+// A jump (both hands slam down): onto the ground, then down through it.
+constexpr double kJumpSet = 0.045, kJumpPush = 0.07;  // s
+constexpr float kJumpLeast = 0.16f, kJumpMost = 0.35f;  // m pushed, by how hard you slam
 
 // Where the blend of your poses puts a webcam hand, relative to the head (metres): resting
 // at your side, a little above the ground; "down" touches the ground just before the full pose.
@@ -391,12 +391,13 @@ void VrControl::loop() {
         struct Past { double at = 0; float move[3] = {}; } past[96];  // where the hand was lately
         int pastNext = 0;
     } swing[2];
-    struct TurnArm {
-        bool planted = false;
-        float turn = 0;  // while planted the furthest back, else the furthest forward (rad)
-        float side = 0;  // where it is, left (-) to right
-    } turnArm[2];
+    TurnArm turnArm[2];
     turnArm[0].side = -0.22f, turnArm[1].side = 0.22f;
+    JumpSense jumpSense;
+    uint32_t buzzes[2] = {shared_->buzzes[0], shared_->buzzes[1]};  // seen so far
+    bool testTouch[2] = {false, false}, touched[2] = {false, false};
+    double jumpStart = -10;
+    float jumpPower = 0;
     ULONGLONG homeDownAt = 0;            // right Joy-Con's Home: tap = game menu, hold = recentre
     bool homeRecentred = false;
     Quat jcLastRaw[2] = {{1, 0, 0, 0}, {1, 0, 0, 0}};
@@ -739,57 +740,60 @@ void VrControl::loop() {
             }
         }
 
-        for (int h = 0; h < 2 && !slamming; ++h) {
+        // Jump: both hands slam down together.
+        if (jcMotion[0] && jcMotion[1] && turnArms_ && gorilla_ && layers_.load().jump) {
+            const float down[2] = {-jc[0].vel[1], -jc[1].vel[1]};
+            const bool held = (jc[0].buttons & JoyCons::kZL) && (jc[1].buttons & JoyCons::kZR);
+            if (const float power = jumpSense.update(down, held, nowTime); power > 0) jumpStart = nowTime, jumpPower = power;
+        }
+        const double jumpTime = nowTime - jumpStart;
+        const bool jumping = jumpTime < kJumpSet + kJumpPush;
+        if (jumping) {
+            const float ground = headHeight - handDrop_ - armDrop_ - 0.015f;
+            const float depth = kJumpLeast + (kJumpMost - kJumpLeast) * jumpPower;
+            const float f = std::clamp(float((jumpTime - kJumpSet) / kJumpPush), 0.0f, 1.0f);
+            for (int h = 0; h < 2; ++h) {
+                float target[3];
+                toWorld(h == 0 ? -0.24f : 0.24f, 0, -0.10f + 0.35f * depth * f, target);  // a little forward too
+                target[1] = ground - depth * f;
+                const float k = f > 0 ? 1.0f : 1 - std::exp(-70.0f * dt);
+                for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * k;
+                resting[h] = false;
+            }
+        }
+
+        for (int h = 0; h < 2 && !slamming && !jumping; ++h) {
             if (jcMotion[h] && turnArms_) {
-                // Only the controller's rotation counts: the hand is the end of an arm that
-                // turns round the shoulder. Nothing here can drift away or jump.
-                TurnArm& a = turnArm[h];
                 const Quat local = mul(Quat{bodyYaw.w, -bodyYaw.x, -bodyYaw.y, -bodyYaw.z}, jcRot[h]);
                 const float fwd[3] = {0, 0, -1}, rgt[3] = {1, 0, 0};
-                float d[3], r[3];
+                float d[3], r[3], v[3];
                 rotate(local, fwd, d);
                 rotate(local, rgt, r);
+                rotate(yawQ(jcYaw[h]), jc[h].vel, v);
+                TurnArm::Input in;
                 // Sideways from its right side, which stays clear when it points straight down.
-                const float heading = std::clamp(std::atan2(r[2], r[0]), -1.2f, 1.2f);  // + = right
-                const float ahead = d[0] * std::sin(heading) - d[2] * std::cos(heading);
-                const float tip = std::atan2(-d[1], ahead);  // 0 level, 90 degrees down, more = back
-                float angle = std::clamp(kArmLevel + turnGain_ * tip, -1.6f, 2.9f);
-                armAngle_[h] = angle * 180.0f / kPi;
-
-                const bool gorilla = gorilla_;
-                const bool pressing = gorilla && (jc[h].buttons & (h == 0 ? JoyCons::kZL : JoyCons::kZR));
-                // Held trigger: the hand is on the ground while it swings back, and lifts by
-                // itself while it swings forward (on the ground that would throw you back).
-                if (!pressing) {
-                    a.planted = false;
-                } else if (!gtPressed[h]) {
-                    a.planted = true, a.turn = angle;
-                } else if (a.planted) {
-                    a.turn = std::max(a.turn, angle);
-                    if (angle < a.turn - kArmLift) a.planted = false, a.turn = angle;
-                } else {
-                    a.turn = std::min(a.turn, angle);
-                    if (angle > a.turn + kArmPlant) a.planted = true, a.turn = angle;
-                }
-                if (gtPressed[h] != pressing) gtReleased[h] = now;
-                gtPressed[h] = pressing;
-                if (a.planted) angle = a.turn;
-
-                const float ground = headHeight - handDrop_ - armDrop_;
-                const float shoulder = headHeight - 0.28f;
-                const float arm = std::max(0.3f, shoulder - ground) * kArmLonger * std::max(reach, 0.85f);
-                const float out = arm * std::cos(angle), touch = ground - 0.015f;
-                float y = shoulder - arm * std::sin(angle);
-                if (!gorilla) y = std::max(y, ground);
-                else if (!a.planted) y = std::max(y, ground + 0.07f);
-                else if (y < touch) y = touch + 0.15f * (y - touch);  // a push lifts you a little
-                float target[3];
-                float side = (h == 0 ? -0.22f : 0.22f) + out * std::sin(heading);
+                in.heading = std::clamp(std::atan2(r[2], r[0]), -1.2f, 1.2f);  // + = right
+                in.tip = std::atan2(-d[1], d[0] * std::sin(in.heading) - d[2] * std::cos(in.heading));
+                in.thrust = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
+                in.gorilla = gorilla_;
+                in.pressing = in.gorilla && (jc[h].buttons & (h == 0 ? JoyCons::kZL : JoyCons::kZR));
+                in.ground = headHeight - handDrop_ - armDrop_;
+                in.shoulder = headHeight - 0.28f;
+                in.reach = reach;
+                in.gain = turnGain_;
+                in.on = layers_;
+                // Has the hand just touched something? The game buzzes the controller then.
+                if (const uint32_t n = shared_->buzzes[h]; n != buzzes[h]) buzzes[h] = n, touched[h] = true;
+                in.touched = std::exchange(touched[h], false);
+                in.otherHolds = jcMotion[1 - h] && turnArm[1 - h].grips();
+                TurnArm& a = turnArm[h];
+                a.update(h, in, dt);
+                armAngle_[h] = a.angle * 180.0f / kPi;
                 if (jcMotion[1 - h])  // the arms never cross, wherever they point
-                    side = h == 0 ? std::min(side, turnArm[1].side - 0.12f) : std::max(side, turnArm[0].side + 0.12f);
-                a.side = side;
-                toWorld(side, 0, -out * std::cos(heading), target);
-                target[1] = y;
+                    a.side = h == 0 ? std::min(a.side, turnArm[1].side - 0.12f) : std::max(a.side, turnArm[0].side + 0.12f);
+                float target[3];
+                toWorld(a.side, 0, -a.ahead, target);
+                target[1] = a.y;
                 const float k = 1 - std::exp(-60.0f * dt);
                 for (int i = 0; i < 3; ++i) hand[h][i] += (target[i] - hand[h][i]) * k;
                 resting[h] = false;
@@ -1098,6 +1102,10 @@ void VrControl::loop() {
                 test_.step(hand, headHeight - handDrop_ - (pads || gorilla_ ? armDrop_.load() : 0.0f),
                            std::min(float(nowTime - lastTest), 0.03f));
                 lastTest = nowTime;
+                for (int h = 0; h < 2; ++h) {
+                    if (test_.touch[h] && !testTouch[h]) touched[h] = true;
+                    testTouch[h] = test_.touch[h];
+                }
             }
         }
         const float cp = std::cos(pitch), sp = std::sin(pitch);

@@ -114,11 +114,18 @@ void Launcher::poseCommand(int id) {
     if (id == IdArmStyle || id == IdArmTurn) {
         if (id == IdArmStyle) turnArms_ = !turnArms_;
         else turnGain_ = (turnGain_ + 1) % kTurnGainCount;
-        vr_.setTurnArms(turnArms_, kTurnGains[turnGain_]);
+        vr_.setTurnArms(turnArms_, kTurnGains[turnGain_], layers_);
         saveSettings();
         return;
     }
     if (id == IdArmRecenter) { vr_.recenter(); return; }
+    if (id >= IdLayerReach && id <= IdLayerPower) {
+        bool& on = id == IdLayerReach ? layers_.reach : id == IdLayerJump ? layers_.jump : id == IdLayerClimb ? layers_.climb : layers_.power;
+        on = !on;
+        vr_.setTurnArms(turnArms_, kTurnGains[turnGain_], layers_);
+        saveSettings();
+        return;
+    }
     if (!pose_.open) return;
     const bool testing = pose_.step == PoseMap::kPoses;
     if (id >= IdPoseStep) poseGoto(id - IdPoseStep);
@@ -130,8 +137,12 @@ void Launcher::poseCommand(int id) {
     } else if (id == IdPoseSkip) {
         for (int h = 0; h < 2; ++h) pose_.map.clear(h, PoseMap::Pose(pose_.step));
         poseGoto(pose_.step + 1);
+    } else if (id >= IdTestRun && id <= IdTestTunnel) {
+        pose_.test = GorillaSim::Mode(id - IdTestRun);
+        vr_.setTestSpace(true, pose_.test);
+        pose_.farthest = 0;
     } else if (id == IdPoseReset) {
-        vr_.setTestSpace(true);
+        vr_.setTestSpace(true, pose_.test);
         pose_.farthest = 0;
     } else if (id == IdPoseReport) {
         savePoseReport();
@@ -286,13 +297,14 @@ void Launcher::savePoseReport() {
 // A gorilla seen from behind and a little to the right, so forward, sideways and up all show.
 // hand / goal: metres, y up, z back; ground: the floor's height there; body: how far it moved.
 void Launcher::drawGorilla(const D2D1_RECT_F& view, const float hand[2][3], float ground, const float body[3],
-                           const bool touch[2], const float (*goal)[3], bool posts) {
+                           const bool touch[2], const float (*goal)[3], const GorillaSim* test) {
+    const bool posts = test && test->mode == GorillaSim::Run;
     struct P { float x, y, z; };
     fill(view, kStage, 12);
     target_->PushAxisAlignedClip(view, D2D1_ANTIALIAS_MODE_ALIASED);
 
     const float cy = std::cos(0.62f), sy = std::sin(0.62f), cp = std::cos(0.38f), sp = std::sin(0.38f);
-    const float zoom = std::min(view.right - view.left, view.bottom - view.top) * (posts ? 1.7f : 2.0f), away = posts ? 3.4f : 2.9f;
+    const float zoom = std::min(view.right - view.left, view.bottom - view.top) * (test ? 1.7f : 2.0f), away = test ? 3.4f : 2.9f;
     const float mx = (view.left + view.right) / 2, my = view.top + (view.bottom - view.top) * 0.50f;
     const float lift = body[1];
     auto project = [&](P p, D2D1_POINT_2F& out) {  // p: relative to the gorilla, floor at y = 0
@@ -333,6 +345,47 @@ void Launcher::drawGorilla(const D2D1_RECT_F& view, const float hand[2][3], floa
                 line({x, -lift, z}, {x, 0.7f - lift, z}, 0.05f, kYellow, 0.9f);
                 ball({x, 0.78f - lift, z}, 0.07f, kYellow);
             }
+
+    if (test && test->mode == GorillaSim::Climb) {
+        // The wall, as a grid with its top edge marked.
+        const float z = GorillaSim::kWall - body[2], tall = GorillaSim::kWallTop;
+        D2D1_POINT_2F corner[4];
+        if (project({-1.4f, -lift, z}, corner[0]) && project({1.4f, -lift, z}, corner[1]) && project({1.4f, tall - lift, z}, corner[2]) &&
+            project({-1.4f, tall - lift, z}, corner[3])) {
+            ID2D1PathGeometry* shape = nullptr;
+            ID2D1GeometrySink* sink = nullptr;
+            if (SUCCEEDED(d2d_->CreatePathGeometry(&shape)) && SUCCEEDED(shape->Open(&sink))) {
+                sink->BeginFigure(corner[0], D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddLines(corner + 1, 3);
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink->Close();
+                brush_->SetColor(D2D1::ColorF(0x2C3A52));
+                target_->FillGeometry(shape, brush_);
+            }
+            if (sink) sink->Release();
+            if (shape) shape->Release();
+        }
+        for (int i = 0; i <= 8; ++i) line({-1.4f, i * 0.5f - lift, z}, {1.4f, i * 0.5f - lift, z}, i == 8 ? 0.05f : 0.012f, i == 8 ? kYellow : 0x4A5B7C);
+        for (int i = 0; i <= 4; ++i) line({-1.4f + 0.7f * i, -lift, z}, {-1.4f + 0.7f * i, tall - lift, z}, 0.012f, 0x4A5B7C);
+    }
+    if (test && test->mode == GorillaSim::Tunnel) {
+        // Arches, so the gorilla shows through: far ones first.
+        const float half = GorillaSim::kTunnelHalf, high = GorillaSim::kTunnelTop - lift;
+        for (int i = 16; i >= 0; --i) {
+            const float z = GorillaSim::kTunnelFrom - 0.75f * float(i) - body[2], l = -half - body[0], r = half - body[0];
+            if (z > 0.8f) continue;
+            const float seen = z > -0.3f ? 0.35f : 0.9f;
+            line({l, -lift, z}, {l, high, z}, 0.035f, i % 16 ? 0x4A5B7C : kYellow, seen);
+            line({l, high, z}, {r, high, z}, 0.035f, i % 16 ? 0x4A5B7C : kYellow, seen);
+            line({r, -lift, z}, {r, high, z}, 0.035f, i % 16 ? 0x4A5B7C : kYellow, seen);
+        }
+    }
+    if (test && test->mode == GorillaSim::Tag) {
+        const P at = {test->target[0] - body[0], test->target[1] - body[1], test->target[2] - body[2]};
+        ball({at.x, -lift, at.z}, 0.09f, 0x000000, 0.4f, 0.4f);
+        ball(at, 0.15f, kYellow, 0.35f);
+        ball(at, 0.10f, kYellow);
+    }
 
     const float shoulderY = 0.68f, reach = 0.44f;
     ball({0, -lift, 0.02f}, 0.24f, 0x000000, 0.35f, 0.4f);  // shadows show how high things are
@@ -403,8 +456,30 @@ void Launcher::drawArmTest(float x0, float w, float h) {
     button(rect(x0 + w - 120, top + 36, x0 + w, top + 72), L"Close", IdPoseBack, false);
 
     const JoyCons::State pad[2] = {joycons_.state(0), joycons_.state(1)};
-    float y = top + 118;
-    const float gap = 16, dials = std::min(300.0f, (w - gap) * 0.34f), ph = std::clamp(h - 370.0f, 280.0f, 460.0f);
+    float y = top + 116;
+    {   // What to test, and the layers on top of turning.
+        const float bw = std::min(88.0f, (w - 8 * 8) / 9), lw = (w - 24 - 4 * (bw + 8) - 3 * 8) / 4;
+        const wchar_t* tests[4] = {L"Run", L"Climb", L"Tag", L"Tunnel"};
+        for (int i = 0; i < 4; ++i) {
+            const D2D1_RECT_F r = rect(x0 + float(i) * (bw + 8), y, x0 + float(i) * (bw + 8) + bw, y + 34);
+            const bool on = int(s.test) == i;
+            fill(r, on || hover_ == IdTestRun + i ? kPanelHover : kPanel, 10);
+            if (on) fill(rect(r.left + 12, r.bottom - 5, r.right - 12, r.bottom - 2), kTeal, 1.5f);
+            text(tests[i], r, fBodyCenter_, on ? kInk : kMuted);
+            addHit(r, IdTestRun + i);
+        }
+        const wchar_t* names[4] = {L"Reach", L"Jump", L"Climb", L"Speed push"};
+        const bool ons[4] = {layers_.reach, layers_.jump, layers_.climb, layers_.power};
+        for (int i = 0; i < 4 && turnArms_; ++i) {
+            const float l = x0 + 4 * (bw + 8) + 24 + float(i) * (lw + 8);
+            const D2D1_RECT_F r = rect(l, y, l + lw, y + 34);
+            fill(r, hover_ == IdLayerReach + i ? kPanelHover : kPanel, 17);
+            text(std::wstring(names[i]) + (ons[i] ? L": on" : L": off"), r, fBodyCenter_, ons[i] ? kTeal : kMuted);
+            addHit(r, IdLayerReach + i);
+        }
+        y += 46;
+    }
+    const float gap = 16, dials = std::min(300.0f, (w - gap) * 0.34f), ph = std::clamp(h - 414.0f, 260.0f, 460.0f);
     const float each = (ph - 12) / 2;
     float hand[2][3] = {}, ground = 0;
     vr_.handsNow(hand, ground);
@@ -437,30 +512,47 @@ void Launcher::drawArmTest(float x0, float w, float h) {
         }
     }
     const D2D1_RECT_F ape = rect(x0 + dials + gap, y, x0 + w, y + ph);
-    drawGorilla(ape, hand, ground, s.sim.body, s.sim.touch, nullptr, true);
+    drawGorilla(ape, hand, ground, s.sim.body, s.sim.touch, nullptr, &s.sim);
     wchar_t b[96];
-    swprintf(b, 96, L"%.1f m from the start  (farthest %.1f m)", double(std::hypot(s.sim.body[0], s.sim.body[2])), double(s.farthest));
+    if (s.test == GorillaSim::Climb) swprintf(b, 96, L"%.1f m up  (best %.1f m, the top is %.0f m)", double(s.sim.body[1]), double(s.sim.highest), double(GorillaSim::kWallTop));
+    else if (s.test == GorillaSim::Tag) swprintf(b, 96, L"Tagged: %d", s.sim.hits);
+    else swprintf(b, 96, L"%.1f m    %.1f m/s", double(std::hypot(s.sim.body[0], s.sim.body[2])), double(s.sim.pace));
     text(b, rect(ape.left + 14, ape.top + 8, ape.right - 14, ape.top + 30), fSmall_, kInk);
     y += ph + 12;
 
     const D2D1_RECT_F card = rect(x0, y, x0 + w, y + 206);
     fill(card, kPanel, 14);
     const float right = card.right - 24, bl = right - 190;
-    text(L"Run to the yellow posts", rect(card.left + 24, card.top + 14, bl - 16, card.top + 42), fHeading_, kInk);
+    text(s.test == GorillaSim::Tunnel ? L"Run through the tunnel" : s.test == GorillaSim::Climb ? L"Climb over the wall" : s.test == GorillaSim::Tag ? L"Tag the yellow ball" : L"Run and jump", rect(card.left + 24, card.top + 14, bl - 16, card.top + 42), fHeading_, kInk);
     const bool any = pad[0].connected || pad[1].connected;
     const uint32_t triggers[2] = {pad[0].buttons & JoyCons::kZL, pad[1].buttons & JoyCons::kZR};
-    std::wstring status;
+    std::wstring status, how;
     UINT32 color = kTeal;
+    const wchar_t* both = ps4 ? L"L2 and R2" : L"ZL and ZR";
     if (!any) status = ps4 ? L"No PS4 controller connected. Pair one, or plug it in." : L"No Joy-Con connected. Press a button on one to wake it.", color = kCoral;
-    else if (!triggers[0] && !triggers[1]) status = ps4 ? L"Hold L2 and R2, then swing by turns." : L"Hold ZL and ZR, then swing by turns.", color = kYellow;
-    else status = L"Good. Keep the triggers held and keep swinging.";
+    else if (s.test == GorillaSim::Tag) status = L"Point at the ball and punch.";
+    else if (!triggers[0] && !triggers[1]) status = std::wstring(L"Hold ") + both + (s.test == GorillaSim::Climb ? L" while pointing up." : L", then swing by turns."), color = kYellow;
+    else status = s.test == GorillaSim::Climb ? L"Pull one down while the other reaches up." : L"Good. Keep the triggers held and keep swinging.";
     text(status, rect(card.left + 24, card.top + 46, bl - 16, card.top + 70), fBodyStrong_, color);
-    text(turnArms_ ? L"1. Hold both like remotes, level, pointing at the screen, and click Recenter (or press Capture on a Joy-Con, the "
-                     L"touchpad on a PS4 controller).\n2. Hold the triggers. Tip one down and toward you while the other comes back up. "
-                     L"Faster = further.\n3. Point left or right to steer. Tip both up to reach high.\n\nToo much or too little movement? "
-                     L"Change Arm turn."
-                   : L"The turning arms are off: this shows the older ones. Switch below to compare.",
-         rect(card.left + 24, card.top + 76, bl - 16, card.bottom - 8), fSmallWrap_, kMuted);
+    if (!turnArms_) how = L"The turning arms are off: this shows the older ones. Switch at the right to compare.";
+    else if (s.test == GorillaSim::Climb)
+        how = L"1. Run up to the wall.\n2. Point both controllers up and hold the triggers: your hands hold on to what's in front.\n3. Pull one down "
+              L"while the other goes up, over and over.\n\nIn the game your hands feel for the wall with the controller's buzz. That needs the "
+              L"new driver: Virtual headset, card 1, Update driver. Trees and corners are easier than flat walls.";
+    else if (s.test == GorillaSim::Tunnel)
+        how = L"It's 90 cm wide and just high enough.\n1. Hold both level, pointing at the screen, and click Recenter.\n2. Run straight in, small "
+              L"swings are enough. Your hands stay tucked in and only touch the ground while you pull.\n3. Point both a little left or right to "
+              L"stay in the middle.";
+    else if (s.test == GorillaSim::Tag)
+        how = L"Your elbow stays bent, so the ball is just out of reach.\n1. Let go of the triggers.\n2. Point at the ball. The arm hangs a bit "
+              L"lower than the controller, so aim a little above it.\n3. Punch straight at it, quickly, and pull back. Slow moves don't count: the "
+              L"sensors can't feel them.";
+    else
+        how = L"1. Hold both level, pointing at the screen, and click Recenter (or press Capture on a Joy-Con, the touchpad on a PS4 "
+              L"controller).\n2. Hold the triggers. Tip one down and toward you while the other comes back up. Small swings are enough; slow ones creep, fast ones "
+              L"launch.\n3. Point left or right to steer.\n4. Slam both hands down together to jump: harder = higher.\nWithout a trigger your hands "
+              L"never hold on to anything.";
+    text(how, rect(card.left + 24, card.top + 76, bl - 16, card.bottom - 8), fSmallWrap_, kMuted);
     button(rect(bl, card.top + 12, right, card.top + 44), L"Recenter", IdArmRecenter, true);
     swprintf(b, 96, L"Arm turn %.4gx", double(kTurnGains[turnGain_]));
     button(rect(bl, card.top + 50, right, card.top + 82), b, IdArmTurn, false);
@@ -512,7 +604,7 @@ void Launcher::drawPoses(float x0, float w, float h) {
     std::wstring label;
     if (testing) {
         const float body[3] = {s.sim.body[0], s.sim.body[1], s.sim.body[2]};
-        drawGorilla(ape, hand, ground, body, s.sim.touch, nullptr, true);
+        drawGorilla(ape, hand, ground, body, s.sim.touch, nullptr, &s.sim);
         wchar_t b[96];
         swprintf(b, 96, L"%.1f m from the start  (farthest %.1f m)", double(std::hypot(body[0], body[2])), double(s.farthest));
         label = b;
@@ -522,13 +614,13 @@ void Launcher::drawPoses(float x0, float w, float h) {
         const float none[3] = {0, 0, 0};
         const bool touch[2] = {false, false};
         if (s.phase == PoseSetup::Check) {
-            drawGorilla(ape, hand, ground, none, touch, goal, false);
+            drawGorilla(ape, hand, ground, none, touch, goal, nullptr);
             label = L"This is you now. Rings = the full pose";
         } else {  // from rest into the pose, hold it, and again
             const float t = float(std::fmod(now, 2.4));
             const float u = std::clamp(t < 1.9f ? t / 0.7f : (2.4f - t) / 0.5f, 0.0f, 1.0f), e = u * u * (3 - 2 * u);
             for (int k = 0; k < 2; ++k) vr_.posePlace(k, {full.right * e, full.up * e, full.back * e}, hand[k]);
-            drawGorilla(ape, hand, ground, none, touch, goal, false);
+            drawGorilla(ape, hand, ground, none, touch, goal, nullptr);
             label = L"The gorilla shows this direction";
         }
     }

@@ -46,7 +46,7 @@ public:
         float rot[4] = {1, 0, 0, 0};
         int battery = 0;        // 0..4
         uint32_t epoch = 0;     // goes up when the orientation restarts (recentre then)
-        // Joy-Cons: how the hand moves, in the same world axes as `rot` (see swing.h).
+        // How the hand moves, in the same world axes as `rot` (see swing.h).
         float travel[3] = {};   // metres moved in all; use the change since last time
         float vel[3] = {};      // metres a second
         double sampleTime = 0;  // seconds (nowSeconds) of the last motion sample
@@ -133,6 +133,7 @@ private:
         float accOrigin[3] = {};
         float accScale[3] = {1 / 8192.0f, 1 / 8192.0f, 1 / 8192.0f};
         int lastStamp = -1;
+        float swingAcc[3] = {}, swingGyro[3] = {}, swingTime = 0;  // samples gathered into 5 ms ones
         uint32_t lastPs4Buttons = 0;
         StickCal sticks[2];  // Joy-Con: [0]; PS4: [0] left, [1] right
         // Joy-Con accelerometer: g a count at +-8 g. Copies can ignore the +-16 g command, so

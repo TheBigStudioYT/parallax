@@ -58,6 +58,9 @@ public:
         }
         return false;
     }
+    void buzzed(int hand) {
+        if (state_) state_->buzzes[hand] = state_->buzzes[hand] + 1;
+    }
 
 private:
     HANDLE mapping_ = nullptr;
@@ -253,6 +256,7 @@ private:
 
 class Controller : public ITrackedDeviceServerDriver {
 public:
+    bool owns(VRInputComponentHandle_t haptic) const { return haptic && haptic == haptic_; }
     explicit Controller(int hand) : hand_(hand) {
         patchVtable(static_cast<ITrackedDeviceServerDriver*>(this), 6, kSlotGetPose,
                     reinterpret_cast<void*>(&msvcGetPose<Controller>));
@@ -362,6 +366,9 @@ public:
     void RunFrame() override {
         VREvent_t e;
         while (VRServerDriverHost()->PollNextEvent(&e, sizeof(e))) {
+            if (e.eventType != VREvent_Input_HapticVibration) continue;
+            if (left_.owns(e.data.hapticVibration.componentHandle)) gLink.buzzed(0);
+            if (right_.owns(e.data.hapticVibration.componentHandle)) gLink.buzzed(1);
         }
     }
     bool ShouldBlockStandbyMode() override { return false; }

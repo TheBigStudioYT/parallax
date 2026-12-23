@@ -44,6 +44,9 @@ struct State {
     Hand hands[2];                // 0 = left, 1 = right
     volatile uint64_t launcherTick;  // GetTickCount64() of the launcher's last write
     volatile uint64_t driverTick;    // GetTickCount64() of the driver's last read
+    // How often the game has buzzed each controller. Gorilla Tag does when a hand touches
+    // something. Written by the driver; stays 0 with drivers from before v0.12.0.
+    volatile uint32_t buzzes[2];
 };
 
 } // namespace vrlink

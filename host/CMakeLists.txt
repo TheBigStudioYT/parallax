@@ -11,6 +11,7 @@ add_executable(parallax-host WIN32
     src/micoverlay.cpp
     src/swing.cpp
     src/posemap.cpp
+    src/turnarm.cpp
     src/posepage.cpp
   src/library.cpp
   src/quest.cpp

@@ -28,6 +28,7 @@
 #include "joycon.h"
 #include "mocap.h"
 #include "posemap.h"
+#include "turnarm.h"
 #include "vrlink.h"
 
 class VrControl {
@@ -66,11 +67,12 @@ public:
     void setArmDrop(float m) { armDrop_ = std::clamp(m, 0.0f, 1.0f); }
     float armDrop() const { return armDrop_; }
     bool gorillaMode() const { return gorilla_; }
-    // Turning arms: a controller only gives its rotation. The hand swings round the shoulder
-    // like the end of an arm: level = in front of you, tipped down = on the ground, further =
-    // behind you. Off: Joy-Cons copy how far you move, PS4 pads reach by tipping. `gain`: how
-    // many degrees the arm swings for each one you turn.
-    void setTurnArms(bool on, float gain) { turnArms_ = on, turnGain_ = std::clamp(gain, 0.75f, 3.0f); }
+    // Turning arms (turnarm.h). Off: Joy-Cons copy how far you move, PS4 pads reach by
+    // tipping. `gain`: how many degrees the arm swings for each one you turn.
+    void setTurnArms(bool on, float gain, ArmLayers layers) {
+        turnArms_ = on, turnGain_ = std::clamp(gain, 0.75f, 3.0f);
+        layers_ = layers;
+    }
     // Where that arm points now, in degrees: 0 = ahead, 90 = down, 180 = behind. Any thread.
     float armAngle(int hand) const { return armAngle_[hand]; }
     static constexpr int kJoyAimMin = -60, kJoyAimMax = 90;
@@ -95,9 +97,9 @@ public:
     bool handsNow(float out[2][3], float& ground) const;
     // The launcher's test space: a gorilla moved by these hands, 90 steps a second whatever the
     // screen does. Starts over when turned on.
-    void setTestSpace(bool on) {
+    void setTestSpace(bool on, GorillaSim::Mode mode = GorillaSim::Run) {
         std::lock_guard<std::mutex> lock(nowMutex_);
-        testing_ = on, test_ = GorillaSim{};
+        testing_ = on, test_ = GorillaSim(mode);
     }
     GorillaSim testSpace() const {
         std::lock_guard<std::mutex> lock(nowMutex_);
@@ -162,6 +164,7 @@ private:
     std::atomic<float> armDrop_{0.35f};
     std::atomic<bool> turnArms_{true};
     std::atomic<float> turnGain_{1.5f};
+    std::atomic<ArmLayers> layers_{ArmLayers{}};
     std::atomic<float> armAngle_[2] = {0, 0};
     std::atomic<float> lookSpeed_{1.0f}, reach_{1.0f}, aimTilt_{0.0f}, handDrop_{0.55f};
 };

@@ -66,6 +66,7 @@ private:
         IdQuickStart, IdRestart, IdUpdate, IdGorilla, IdMicOverlay, IdJoyRecord,
         IdPoses, IdPosesUse, IdPoseBack, IdPoseNext, IdPoseRedo, IdPoseSkip, IdPoseSave, IdPoseReset, IdPoseReport,
         IdArmTest, IdArmStyle, IdArmTurn, IdArmRecenter,
+        IdLayerReach, IdLayerJump, IdLayerClimb, IdLayerPower, IdTestRun, IdTestClimb, IdTestTag, IdTestTunnel,
         IdPoseStep = 400,  // + PoseMap::Pose, or kPoses for the test space
         IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
@@ -258,8 +259,9 @@ private:
         double seenAt[2] = {-100, -100};
         PoseMap::Look look[2]{};
         std::wstring problem;   // why this pose won't work well
-        GorillaSim sim;        // copied from vr_ each frame
+        GorillaSim sim{};      // copied from vr_ each frame
         float farthest = 0;
+        GorillaSim::Mode test = GorillaSim::Run;
         std::string report;     // what the test space measured, to send when it feels wrong
     } pose_;
     PoseMap poses_;             // the saved ones
@@ -268,6 +270,7 @@ private:
     void openArmTest();
     void drawArmTest(float x0, float w, float h);
     bool turnArms_ = true;  // controllers: rotation swings the arm round the shoulder
+    ArmLayers layers_;      // what is added to them
     int turnGain_ = 2;      // index into kTurnGains
     static constexpr float kTurnGains[] = {1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f};
     static constexpr int kTurnGainCount = 6;
@@ -279,7 +282,7 @@ private:
     void drawPoses(float x0, float w, float h);
     void drawCamera(const D2D1_RECT_F& view, bool groundLine);
     void drawGorilla(const D2D1_RECT_F& view, const float hand[2][3], float ground, const float body[3],
-                     const bool touch[2], const float (*goal)[3], bool posts);
+                     const bool touch[2], const float (*goal)[3], const GorillaSim* test);
     void savePoseReport();
     MicOverlay mic_;            // mic button + level, in the corner while you play
     bool micOverlay_ = true;    // the setting

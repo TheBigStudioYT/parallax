@@ -577,3 +577,23 @@ default for Joy-Cons and PS4 pads; the older arms stay behind a button).
 - Tipping UP while pulling back (as in the old "strokes" data) lifts the hand: it must be tipped down.
 - Test my arms: the test space without a webcam. The sim runs in VrControl at 90 steps a second;
   run by the screen's frames it showed 2.8 m where the game would give over 20.
+
+### v0.12.0: layers on the turning arms
+The user found v0.11.0 the easiest so far but short on things to do. Turning stays in charge
+(turnarm.h/.cpp); each layer does one thing and has its own switch in Test my arms.
+- Reach: a punch (thrust the way the controller points, while it isn't turning) stretches the arm.
+- Jump: both hands slam down within 0.15 s, triggers held; height by the slam's speed.
+- Climb: trigger pressed while pointing up. A wall holds a hand only while it presses in, and
+  pressing pushes you off, so the hand reaches out until it touches, then barely presses. Touch in
+  the real game comes from its controller buzz: the driver now passes it on (vrlink buzzes; the
+  driver must be updated; not yet seen working in the real game). Without it climbing is weaker.
+- Speed push: each bit of a pull counts 0.6 to 1.5 times by how fast the arm swings.
+The user's checks, all in layer_test.cpp (simulated):
+- Elbow always bent: 114 degrees at most when running, 130 ever (a jump's push aside).
+- No braking: a hand lets go when its pull fades. Triggers held after a run: glides 2.5 m (was 0.3).
+- Only the trigger holds: waving 15 s without it, 35 cm from a wall: 0.2 s of contact, moved 6 cm.
+- Small moves are enough: 10 degrees either way walks at 0.6 m/s. Backward speed 0 throughout.
+- Not reaching out: hands average 9-14 cm ahead. A 90 cm tunnel at 0.7-2 swings a second: no contact.
+Speeds 0.4-6.6 m/s for 0.3-2.5 swings a second; climbing 3.5-4.3 m of a 4 m wall in 10 s.
+Raw Joy-Con and PS4 signals: 5 slams 5 jumps, 67 m of running 0 false ones.
+GorillaSim fix: as in the game, a hand that touched at any point in a frame still counts as touching.

@@ -59,7 +59,7 @@ int walk(HWND w, char** a) {
     const bool lift = !strcmp(a[2], "lift"); m.aspect_ = 4 / 3.f; m.running_ = true; vr.setMocap(&m);
     if (!strcmp(a[3], "poses")) setPoses();
     m.hands_[0].seen = m.hands_[1].seen = false;
-    vr.setGorillaMode(true); vr.setTurnArms(getenv("TURN") != nullptr, 1.5f); if (!vr.start(w)) return 1; FILE* out = fopen(a[4], "w");
+    vr.setGorillaMode(true); vr.setTurnArms(getenv("TURN") != nullptr, 1.5f, ArmLayers{}); if (!vr.start(w)) return 1; FILE* out = fopen(a[4], "w");
     std::deque<Shot> shots; const double begin = JoyCons::nowSeconds(); double frame = 0, sample = 0, last = 0; bool on = false; double back = 0;
     for (;;) {
         const double t = JoyCons::nowSeconds() - begin; if (t > 12) break;
@@ -88,14 +88,17 @@ int gorilla(HWND w, char** a) {
     const bool cam = strcmp(a[2], "nocam") != 0; FILE* rep[2] = {fopen(a[3], "rb"), fopen(a[5], "rb")}; Rows truth[2] = {load(a[4]), load(a[6])};
     FILE* out = fopen(a[7], "w"); m.aspect_ = 4 / 3.f; if (cam) m.running_ = true, vr.setMocap(&m);
     if (!strcmp(a[2], "poses")) setPoses();
-    j.running_ = true; vr.setJoyCons(&j); vr.setGorillaMode(true); vr.setTurnArms(getenv("TURN") != nullptr, 1.5f); if (!vr.start(w)) return 1;
-    std::deque<Shot> shots; size_t n[2] = {0, 0}; uint8_t r[49]; double frame = 0, sample = 0, last = 0; int crossed = 0, frames = 0; float nearest = 9;
+    j.running_ = true; vr.setJoyCons(&j); vr.setGorillaMode(true); vr.setTurnArms(getenv("TURN") != nullptr, 1.5f, ArmLayers{}); if (!vr.start(w)) return 1;
+    std::deque<Shot> shots; size_t n[2] = {0, 0}; uint8_t r[49]; double frame = 0, sample = 0, last = 0; int crossed = 0, frames = 0, hops = 0; bool high = false, first = true; float nearest = 9;
     float should[2] = {0, 0}, worstBack = 0; const double begin = JoyCons::nowSeconds(), T = std::min(truth[0].back()[0], truth[1].back()[0]) - .3; bool centred = false;
     for (;;) {
         const double t = JoyCons::nowSeconds() - begin; if (t > T) break;
-        if (!centred && t > 1) { vr.recenter(); centred = true; for (int i = 0; i < 3; ++i) body[i] = vel[i] = 0; backMax = upMax = 0; }
+        if (!centred && t > 1) { vr.recenter(); centred = true; { const char* m = getenv("TEST"); vr.setTestSpace(true, m && *m == 'c' ? GorillaSim::Climb : m && *m == 't' ? GorillaSim::Tag : GorillaSim::Run); } for (int i = 0; i < 3; ++i) body[i] = vel[i] = 0; backMax = upMax = 0; }
         for (int h = 0; h < 2; ++h) while (n[h] < truth[h].size() && truth[h][n[h]][0] <= t) {
-            if (fread(r, 1, 49, rep[h]) == 49) j.handleReport(h, r, 49);
+            if (const char* d = getenv("DS4")) {  // three PS4 reports (5 ms each) for a Joy-Con one
+                static FILE* ps4[2] = {}; char name[200]; if (!ps4[h]) snprintf(name, sizeof(name), "%s%d.ds4", d, h), ps4[h] = fopen(name, "rb"), std::fill(j.fusion_[h].gyroScale, j.fusion_[h].gyroScale + 3, 1 / 16.384f);
+                uint8_t big[64]; for (int k = 0; k < 3 && fread(big, 1, 64, ps4[h]) == 64; ++k) j.handlePs4Report(h, big, 64, false);
+            } else if (fread(r, 1, 49, rep[h]) == 49) j.handleReport(h, r, 49);
             if (n[h] && truth[h][n[h]][4] >= 0) should[0] -= truth[h][n[h]][1] - truth[h][n[h] - 1][1], should[1] -= truth[h][n[h]][3] - truth[h][n[h] - 1][3];  // a push moves you the other way
             ++n[h];
         }
@@ -109,12 +112,16 @@ int gorilla(HWND w, char** a) {
         while (!shots.empty() && shots.front().due <= t) show(shots.front()), shots.pop_front();
         if (t >= sample) {
             sample = t + .0105; if (last > 0) step(float(t - last)); last = t; auto& P = vr.shared_->hands;
+            { std::lock_guard<std::mutex> l(vr.nowMutex_); auto& g = vr.test_; if (g.mode == GorillaSim::Climb && g.body[1] < .02f && !g.touch[0] && !g.touch[1]) g.speed[2] = -1.5f; }  // steps up to the wall
+            if (FILE* f = centred && getenv("LOG") ? fopen("tr/live.csv", first ? "w" : "a") : nullptr) { first = false; const GorillaSim g = vr.testSpace(); fprintf(f, "%.3f,%.2f,%.2f,%d,%.2f,%.2f,%.0f,%d,%.2f,%.2f,%.0f\n", t, g.body[1], g.body[2], g.touch[0], P[0].pose.pos[1], P[0].pose.pos[2], vr.armAngle(0), g.touch[1], P[1].pose.pos[1], P[1].pose.pos[2], vr.armAngle(1)); fclose(f); }
+            if (centred) { const GorillaSim g = vr.testSpace(); if (g.body[1] > .3f && !high) ++hops; high = g.body[1] > .3f || (high && g.body[1] > .1f); }
             if (centred) { ++frames; const float gap = P[1].pose.pos[0] - P[0].pose.pos[0]; crossed += gap < 0; nearest = std::min(nearest, gap); worstBack = std::max(worstBack, vel[2]);
                 fprintf(out, "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n", t, body[0], body[1], body[2], P[0].pose.pos[0], P[0].pose.pos[1], P[0].pose.pos[2], P[1].pose.pos[0], P[1].pose.pos[1], P[1].pose.pos[2], should[0], should[1]); }
         }
         Sleep(1);
     }
-    vr.stop(); fclose(out);
+    const GorillaSim g = vr.testSpace(); vr.stop(); fclose(out);
+    printf("  test space: %.1f m along, highest %.2f m, %d times off the ground, %d tags\n", std::hypot(g.body[0], g.body[2]), g.highest, hops, g.hits);
     const double went = std::atan2(body[0], -body[2]) * 57.3, meant = std::atan2(should[0], -should[1]) * 57.3;
     printf("%-5s moved %.1f m, heading %+.0f deg (pushed toward %+.0f), backward at most %.2f m/s, up at most %.2f m/s, arms crossed in %d of %d frames (closest %.0f cm)\n", a[2], std::hypot(body[0], body[2]), went, meant, worstBack, upMax, crossed, frames, nearest * 100);
     return 0;
@@ -131,7 +138,7 @@ int main(int argc, char** a) {
         while (fgets(line, 256, t)) { std::array<float, 4> v; sscanf(line, "%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3]); truth.push_back(v); }
         j.running_ = true; vr.setJoyCons(&j);
     }
-    vr.setGorillaMode(false); vr.setTurnArms(false, 1); if (!vr.start(w)) return 1;
+    vr.setGorillaMode(false); vr.setTurnArms(false, 1, ArmLayers{}); if (!vr.start(w)) return 1;
     std::deque<Shot> shots; std::vector<std::array<float, 3>> got, want;
     const double begin = JoyCons::nowSeconds(); double frame = 0, sample = 0; size_t n = 0; const float sx = side ? .2f : -.2f;
     const double T = smooth ? 8 : std::min(19.0, truth.back()[0] - .5);

@@ -495,6 +495,18 @@ void JoyCons::handlePs4Report(int side, const uint8_t* d, size_t n, bool bt) {
     }
     fuse(f, acc, gyro, dt, 1.0f);
     std::memcpy(st.rot, f.q, sizeof(st.rot));
+    // Quick moves, like the Joy-Cons' (swing.h expects a sample every 5 ms or so).
+    for (int i = 0; i < 3; ++i) f.swingAcc[i] += acc[i] * dt, f.swingGyro[i] += (gyro[i] - f.bias[i]) * dt;
+    f.swingTime += dt;
+    if (f.swingTime >= 0.0045f) {
+        for (int i = 0; i < 3; ++i) f.swingAcc[i] /= f.swingTime, f.swingGyro[i] /= f.swingTime;
+        f.swing.update(f.swingAcc, f.swingGyro, f.q, f.swingTime);
+        for (int i = 0; i < 3; ++i) f.swingAcc[i] = f.swingGyro[i] = 0;
+        f.swingTime = 0;
+        std::copy(f.swing.travel().begin(), f.swing.travel().end(), st.travel);
+        std::copy(f.swing.velocity().begin(), f.swing.velocity().end(), st.vel);
+        st.sampleTime = nowSeconds();
+    }
 }
 
 // Sticks. A worn stick doesn't come back to the middle ("stick drift"): it rests a little

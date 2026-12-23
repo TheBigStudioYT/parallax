@@ -34,3 +34,7 @@ what to do by `C:\\pose.txt`, for clicking through the My poses page.
 Turning arms (v0.11.0): `turn_test.cpp` feeds rotations only; `gen_swing.py turn` makes raw reports for
 `cam_test gorilla nocam`. The older tests turn these arms off unless `TURN` is set. `joycon_fake.cpp`
 replaces `host/src/joycon.cpp` in a test build of the app (`C:\\pads.txt`: 0 = level, 1 = running).
+
+Arm layers (v0.12.0): `layer_test.cpp` checks `turnarm.cpp` by the game's rules on any system, in a
+second; with a folder it writes scenes for `layer_video.py`. `gen_swing.py climb|punch|slam` makes raw
+reports for `cam_test gorilla nocam` (`TEST=run|climb|tag`; `DS4=prefix` plays PS4 reports instead).

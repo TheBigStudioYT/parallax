@@ -44,7 +44,7 @@ void pose(float tipDeg, float yawDeg, bool press, int ms) {
 void sweep(float from, float to, float yaw, bool press, int ms) { for (int t = 0; t < ms; t += 20) pose(from + (to - from) * t / ms, yaw, press, 20); }
 int main() {
     HWND w = CreateWindowW(L"STATIC", L"t", 0, 0, 0, 10, 10, nullptr, nullptr, nullptr, nullptr);
-    j.running_ = true; vr.setJoyCons(&j); vr.setGorillaMode(true); vr.setTurnArms(getenv("TURN") != nullptr, 1.5f);
+    j.running_ = true; vr.setJoyCons(&j); vr.setGorillaMode(true); vr.setTurnArms(getenv("TURN") != nullptr, 1.5f, ArmLayers{});
     if (!vr.start(w)) return 1;
     pose(0, 0, false, 400);
     auto& P = vr.shared_->hands[1].pose;
