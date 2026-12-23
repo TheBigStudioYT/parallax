@@ -26,6 +26,9 @@
 #include "gorillasim.h"
 #include "micoverlay.h"
 #include "posemap.h"
+#include "questlog.h"
+
+struct ISpVoice;
 
 class Launcher {
 public:
@@ -54,7 +57,7 @@ public:
     void invalidateFromWorker();
 
 private:
-    enum Page { PageLibrary, PageStore, PageSettings, PageImport, PagePlay, PageVr, PagePoses };
+    enum Page { PageLibrary, PageStore, PageSettings, PageImport, PagePlay, PageVr, PagePoses, PageQuest };
     enum Id {
         IdNone = 0,
         IdNavLibrary, IdNavStore, IdNavSettings, IdOpenFolder, IdAddApk,
@@ -67,6 +70,7 @@ private:
         IdPoses, IdPosesUse, IdPoseBack, IdPoseNext, IdPoseRedo, IdPoseSkip, IdPoseSave, IdPoseReset, IdPoseReport,
         IdArmTest, IdArmStyle, IdArmTurn, IdArmRecenter,
         IdLayerReach, IdLayerJump, IdLayerClimb, IdLayerPower, IdTestRun, IdTestClimb, IdTestTag, IdTestTunnel,
+        IdQuestSwitch, IdQuestStart, IdQuestVoice, IdQuestClose,
         IdPoseStep = 400,  // + PoseMap::Pose, or kPoses for the test space
         IdImportPkg = 700,  // IdImportPkg + index into the headset's app list
         IdStore = 500,  // IdStore + index into the store list
@@ -238,11 +242,25 @@ private:
     bool gorillaRunning_ = false;
     ULONGLONG lastGorillaCheck_ = 0;
     void updateGorillaMode();
-    // Records about 30 s of Joy-Con motion, telling you what to do, into Downloads.
-    ULONGLONG recordStart_ = 0;  // 0 = not recording
-    void toggleRecording();
-    void finishRecording();
-    std::wstring recordPrompt() const;
+    // Recording real play with a headset, and the controllers held along with it (questpage.cpp).
+    struct QuestPage {
+        bool open = false, recording = false;
+        double begin = 0;       // JoyCons::nowSeconds()
+        int step = -1;          // the last one read out
+        double lost = 0;        // when the headset stopped being seen
+        std::string headset;    // its model
+        std::wstring saved;     // the last recording's file name
+        std::string marks;      // "name start_ms" of each step
+    } quest_;
+    QuestLog questLog_;
+    ISpVoice* voice_ = nullptr;
+    void openQuest();
+    void closeQuest();
+    void questCommand(int id);
+    void updateQuest();
+    void finishQuest(bool speak);
+    void say(const std::wstring& s);
+    void drawQuest(float x0, float w, float h);
     // "My poses" (posepage.cpp): hold a pose for each direction, watch the gorilla do it,
     // then try it in a small test space.
     struct PoseSetup {

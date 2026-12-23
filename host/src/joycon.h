@@ -76,10 +76,12 @@ public:
     void setCalibration(int side, const uint8_t* cal24, bool user);
     bool hasCalibration(int side);
 
-    // Recording: every Joy-Con report, with its time, for replaying in tests. File: "PJCR",
-    // u32 version, then per report u32 microseconds since the start, u8 side, 49 bytes.
+    // Recording: every report, with its time, for replaying in tests: "PJCR", u32 version, then
+    // per report u32 microseconds since the start, u8 side (+2 for a PS4 controller), 49 bytes
+    // (a PS4 one: its common part, from the left stick on).
     void startRecording();
     std::vector<uint8_t> stopRecording();
+    std::string calibrationText();  // what turns a recording's counts into units, one line
     static double nowSeconds();  // high-resolution clock
 
     // PS4 controllers (DualShock 4, USB or Bluetooth): each one is a whole hand. Its
@@ -91,6 +93,7 @@ public:
 
 private:
     struct Device;
+    void record(int side, const uint8_t* d, size_t n);  // mutex_ held
     void scan();
     void readLoop(Device* d);
     void ps4Loop(Device* d);

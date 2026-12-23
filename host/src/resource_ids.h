@@ -16,3 +16,6 @@
 // Webcam hand tracking models (MediaPipe Hands, Apache 2.0). See assets/mocap/.
 #define IDR_MOCAP_PALM_MODEL 120
 #define IDR_MOCAP_HAND_MODEL 121
+
+// Valve's openvr_api.dll (BSD 3-Clause), for questlog.cpp. See third_party/openvr/.
+#define IDR_OPENVR_API_DLL 130

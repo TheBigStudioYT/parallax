@@ -12,6 +12,8 @@ add_executable(parallax-host WIN32
     src/swing.cpp
     src/posemap.cpp
     src/turnarm.cpp
+    src/questlog.cpp
+    src/questpage.cpp
     src/posepage.cpp
   src/library.cpp
   src/quest.cpp
@@ -27,7 +29,7 @@ add_executable(parallax-host WIN32
   src/resources.rc
   ${CMAKE_CURRENT_BINARY_DIR}/vrdriver.rc
 )
-target_include_directories(parallax-host PRIVATE src ${CMAKE_SOURCE_DIR}/vrdriver/src ${CMAKE_SOURCE_DIR}/third_party/onnxruntime)
+target_include_directories(parallax-host PRIVATE src ${CMAKE_SOURCE_DIR}/vrdriver/src ${CMAKE_SOURCE_DIR}/third_party/onnxruntime ${CMAKE_SOURCE_DIR}/third_party/openvr)
 
 # Embed the SteamVR driver (built first) so Parallax stays a single exe.
 set(VR_DRIVER_DLL ${CMAKE_BINARY_DIR}/vrdriver/driver_parallax.dll)

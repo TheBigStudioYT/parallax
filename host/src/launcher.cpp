@@ -42,9 +42,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.12.0";
+const wchar_t* kVersion = L"v0.13.0";
 // Lets Update read the version of a downloaded copy.
-__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.12.0";
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.13.0";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -322,6 +322,8 @@ void Launcher::releaseDeviceResources() {
 }
 
 void Launcher::shutdown() {
+    if (quest_.recording) finishQuest(false);
+    questLog_.disconnect();
     vr_.stop();
     mocap_.stop();
     joycons_.stop();
@@ -357,7 +359,7 @@ bool Launcher::animating() const {
         if (imp_.state == ImpDownloading || imp_.state == ImpImporting) return true;
     }
     if (page_ == PageVr && (vr_.running() || mocap_.running())) return true;  // the live views
-    if (page_ == PagePoses) return true;
+    if (page_ == PagePoses || page_ == PageQuest) return true;
     if (page_ == PagePlay) {
         std::lock_guard<std::mutex> lock(impMutex_);
         if (busy_) return true;
@@ -421,6 +423,7 @@ void Launcher::paint() {
     if (!createDeviceResources() || !createSizeResources()) return;
 
     if (pose_.open && page_ != PagePoses) closePoses();
+    if (quest_.open && page_ != PageQuest) closeQuest();
     hits_.clear();
     if (roomVisible()) drawRoom();
 
@@ -452,6 +455,7 @@ void Launcher::paint() {
     else if (page_ == PagePlay) drawPlay(x0, contentW, h);
     else if (page_ == PageVr) drawVr(x0, contentW, h);
     else if (page_ == PagePoses) drawPoses(x0, contentW, h);
+    else if (page_ == PageQuest) drawQuest(x0, contentW, h);
     else drawSettings(x0, contentW, h);
     target_->PopAxisAlignedClip();
 
@@ -486,7 +490,7 @@ void Launcher::drawSidebar(float h) {
     for (const auto& item : items) {
         D2D1_RECT_F r = rect(12, y, kSidebarW - 12, y + 44);
         bool selected = page_ == item.page || ((page_ == PageImport || page_ == PagePlay) && item.page == PageLibrary) ||
-                        (page_ == PagePoses && item.page == PageVr);
+                        ((page_ == PagePoses || page_ == PageQuest) && item.page == PageVr);
         if (selected) fill(r, kPanel, 10);
         else if (hover_ == item.id) fill(r, kPanel, 10, 0.6f);
         if (selected) fill(rect(r.left + 14, r.top + 17, r.left + 24, r.top + 27), kTeal, 5);
@@ -760,6 +764,12 @@ void Launcher::onCommand(int id, bool rightButton) {
         return;
     }
 
+    if (id >= IdQuestSwitch && id <= IdQuestClose) {
+        questCommand(id);
+        invalidate();
+        return;
+    }
+
     if (id >= IdStore && id < IdStore + kStoreCount) {
         const StoreLink& st = kStores[id - IdStore];
         ShellExecuteW(hwnd_, L"open", st.url, nullptr, nullptr, SW_SHOWNORMAL);
@@ -898,7 +908,7 @@ void Launcher::onCommand(int id, bool rightButton) {
         }
         break;
     case IdJoyRecord:
-        toggleRecording();
+        openQuest();
         break;
     case IdJoyRecenter:
         vr_.recenter();
@@ -1037,92 +1047,16 @@ void Launcher::showToast(const std::wstring& message) {
     invalidate();
 }
 
-namespace {
-struct RecordStep { const wchar_t* text; ULONGLONG ms; };
-constexpr RecordStep kRecordSteps[] = {
-    {L"Get ready: hold both Joy-Cons like remotes, elbows bent.", 4000},
-    {L"Hold both still.", 4000},
-    {L"RIGHT hand: hold ZR and push back, let go and reach forward. Keep going, fast!", 6000},
-    {L"LEFT hand: the same with ZL. Fast!", 6000},
-    {L"BOTH hands: big fast Gorilla Tag strokes.", 6000},
-    {L"Keep your arms still and only twist your wrists.", 5000},
-    {L"Punch straight forward and pull back.", 5000},
-};
-constexpr ULONGLONG kRecordMs = [] {
-    ULONGLONG sum = 0;
-    for (const RecordStep& s : kRecordSteps) sum += s.ms;
-    return sum;
-}();
-}  // namespace
-
-std::wstring Launcher::recordPrompt() const {
-    ULONGLONG at = GetTickCount64() - recordStart_;
-    for (const RecordStep& s : kRecordSteps) {
-        if (at < s.ms) return std::wstring(s.text) + L"  (" + std::to_wstring((s.ms - at) / 1000 + 1) + L")";
-        at -= s.ms;
-    }
-    return L"Done.";
-}
-
-void Launcher::toggleRecording() {
-    if (recordStart_) {
-        joycons_.stopRecording();
-        recordStart_ = 0;
-        showToast(L"Recording stopped, nothing saved.");
-        return;
-    }
-    if (!joycons_.state(0).connected && !joycons_.state(1).connected) {
-        showToast(L"Connect your Joy-Cons first, then record.");
-        return;
-    }
-    joycons_.startRecording();
-    recordStart_ = GetTickCount64();
-}
-
-// Saved as text (one report a line, in hex) so it can be shared anywhere.
-void Launcher::finishRecording() {
-    recordStart_ = 0;
-    const std::vector<uint8_t> data = joycons_.stopRecording();
-    constexpr size_t kHeader = 8, kEntry = 54;
-    std::string out = "Parallax Joy-Con recording 1\nsteps_ms";
-    for (const RecordStep& s : kRecordSteps) out += ' ' + std::to_string(s.ms);
-    out += '\n';
-    static constexpr char kHex[] = "0123456789abcdef";
-    for (size_t p = kHeader; p + kEntry <= data.size(); p += kEntry) {
-        for (size_t i = 0; i < kEntry; ++i) out += kHex[data[p + i] >> 4], out += kHex[data[p + i] & 15];
-        out += '\n';
-    }
-    PWSTR dl = nullptr;
-    std::wstring name = L"joycon-recording.txt";
-    bool ok = false;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &dl))) {
-        SYSTEMTIME t;
-        GetLocalTime(&t);
-        wchar_t b[64];
-        swprintf(b, 64, L"joycon-recording-%02d%02d-%02d%02d%02d.txt", t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-        name = b;
-        HANDLE f = CreateFileW((std::wstring(dl) + L"\\" + name).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                               FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (f != INVALID_HANDLE_VALUE) {
-            DWORD wrote = 0;
-            ok = WriteFile(f, out.data(), DWORD(out.size()), &wrote, nullptr) && wrote == out.size();
-            CloseHandle(f);
-        }
-    }
-    CoTaskMemFree(dl);
-    showToast(ok ? L"Saved in Downloads: " + name : std::wstring(L"Couldn't save the recording in Downloads."));
-}
-
 void Launcher::tick() {
     if (!toast_.empty() && GetTickCount64() >= toastUntil_) toast_.clear();
     if (quickState_ && !quickBusy_) quickStep();
-    if (recordStart_ && GetTickCount64() >= recordStart_ + kRecordMs) finishRecording();
+    if (quest_.open) updateQuest();
     if (GetTickCount64() - lastGorillaCheck_ >= 2000) updateGorillaMode();
     if (const bool want = micOverlay_ && vr_.running() && !pose_.open; want != micShown_) {
         mic_.show(want);
         micShown_ = want;
     }
-    if (page_ == PageVr) refreshVrStatus();
+    if (page_ == PageVr || page_ == PageQuest) refreshVrStatus();
     // While waiting for a headset, look again every few seconds so plugging it in just works.
     if (page_ == PageImport && GetTickCount64() - lastDevicePoll_ >= 3000) {
         ImportStatus st = importSnapshot();
@@ -2244,7 +2178,7 @@ void Launcher::drawVr(float x0, float w, float h) {
     // 5. Motion controllers: Joy-Cons or PS4 controllers.
     {
         const bool ps4 = joycons_.kind() == JoyCons::kKindPs4;
-        D2D1_RECT_F c5 = rect(x0, top + y, x0 + w, top + y + (ps4 ? 328 : 372));
+        D2D1_RECT_F c5 = rect(x0, top + y, x0 + w, top + y + 372);
         fill(c5, kPanel, 14);
         const JoyCons::State L = joycons_.state(0), R = joycons_.state(1);
         const bool any = L.connected || R.connected;
@@ -2267,15 +2201,13 @@ void Launcher::drawVr(float x0, float w, float h) {
         text(ps4 ? line(L"Left hand (green light)", L) + L"\n" + line(L"Right hand (magenta light)", R)
                  : line(L"Left Joy-Con", L) + L"\n" + line(L"Right Joy-Con", R),
              rect(c5.left + 26, c5.top + 54, c5.right - 220, c5.top + 98), fSmallWrap_, any ? kInk : kMuted);
-        if (turnArms_ && !(recordStart_ && !ps4))
+        if (turnArms_)
             text(L"Only turning counts: your hand swings around your shoulder like the end of an arm. Hold it level: the hand "
                  L"is in front. Tip it down: the hand is on the ground. Tip it further, toward you: the hand is behind you. To "
                  L"run, hold both triggers and swing by turns, faster = harder. Punch to reach further, slam both hands down to jump, "
                  L"press a trigger while pointing up to climb. Try each one in Test my arms.",
                  rect(c5.left + 26, c5.top + 100, c5.right - 220, c5.top + 184), fSmallWrap_, kInk);
-        if (recordStart_ && !ps4)
-            text(recordPrompt(), rect(c5.left + 26, c5.top + 104, c5.right - 220, c5.bottom - 10), fHeadingWrap_, kInk);
-        else text(ps4 ? L"Plug them in by USB, or pair: hold Share + PS until the light flashes, then Windows Settings > "
+        text(ps4 ? L"Plug them in by USB, or pair: hold Share + PS until the light flashes, then Windows Settings > "
                    L"Bluetooth > Add device. Close DS4Windows, and turn off Steam's PlayStation controller support "
                    L"(Steam > Settings > Controller) if they don't show up. Hold each like a remote, light bar "
                    L"facing the screen. Webcam hands on: the camera follows the lights, so moving a pad moves its hand. R2/L2 trigger, R1/L1 grip, Cross and "
@@ -2299,10 +2231,8 @@ void Launcher::drawVr(float x0, float w, float h) {
         swprintf(turnText, 64, L"Arm turn %.4gx", kTurnGains[turnGain_]);
         button(rect(c5.right - 196, c5.top + 232, c5.right - 24, c5.top + 268), turnText, IdArmTurn, false);
         button(rect(c5.right - 196, c5.top + 276, c5.right - 24, c5.top + 312), L"Test my arms", IdArmTest, true);
-        if (!ps4)
-            button(rect(c5.right - 196, c5.top + 320, c5.right - 24, c5.top + 356),
-                   recordStart_ ? L"Stop recording" : L"Record motion", IdJoyRecord, recordStart_ != 0);
-        y += ps4 ? 340 : 384;
+        button(rect(c5.right - 196, c5.top + 320, c5.right - 24, c5.top + 356), L"Record motion\u2026", IdJoyRecord, false);
+        y += 384;
     }
 
     // Keys, and a fair-play note.

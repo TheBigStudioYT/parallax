@@ -38,3 +38,6 @@ replaces `host/src/joycon.cpp` in a test build of the app (`C:\\pads.txt`: 0 = l
 Arm layers (v0.12.0): `layer_test.cpp` checks `turnarm.cpp` by the game's rules on any system, in a
 second; with a folder it writes scenes for `layer_video.py`. `gen_swing.py climb|punch|slam` makes raw
 reports for `cam_test gorilla nocam` (`TEST=run|climb|tag`; `DS4=prefix` plays PS4 reports instead).
+
+Headset recordings (v0.13.0): `read_quest.py` reads them; `openvr_fake.cpp` is a pretend Quest in place
+of `openvr_api.dll` (`C:\\quest.txt`: 0 = no SteamVR, 1 = headset on, 2 = taken off).

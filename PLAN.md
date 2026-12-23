@@ -597,3 +597,16 @@ The user's checks, all in layer_test.cpp (simulated):
 Speeds 0.4-6.6 m/s for 0.3-2.5 swings a second; climbing 3.5-4.3 m of a 4 m wall in 10 s.
 Raw Joy-Con and PS4 signals: 5 slams 5 jumps, 67 m of running 0 false ones.
 GorillaSim fix: as in the game, a hand that touched at any point in a frame still counts as touching.
+
+### v0.13.0: learning from a real headset
+In the game the arms of v0.12.0 were straight: the gorilla's arms are shorter than the 0.88 m
+assumed. The user has a Quest 3, so instead of guessing:
+- Record motion (questpage.cpp, questlog.cpp) joins a running SteamVR as a background app through
+  Valve's openvr_api.dll (embedded) and saves headset and hand poses at 60 a second, with raw
+  Joy-Con / PS4 reports if they're held along with the Quest controllers. Steps are read out
+  (Windows speech), since the page can't be seen in the headset. 5 min 40 s; saves by itself.
+- The Parallax driver has to be off meanwhile (Use my Quest / Back to Parallax).
+- tools/joycon_sim/read_quest.py reads the files. Tested with openvr_fake.cpp, not a real Quest.
+To measure from the recordings: rest pose, reach and elbow room, where strokes bottom out below
+the head, swing speeds, release timing, climbing and tagging moves; and, from the second one,
+which hand movement goes with which Joy-Con signal. Then retune turnarm.cpp and test against it.

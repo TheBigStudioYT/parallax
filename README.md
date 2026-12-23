@@ -80,6 +80,8 @@ zip).
   when you push, and launches are gentler.
 - **Mic overlay** (v0.8.14): a mic button and a level meter in the top-right corner while
   the controls are on. Click it or press Ctrl+M to mute / unmute your mic for voice chat.
+- **Record motion** (v0.13.0): if you have a Quest, play Gorilla Tag through SteamVR while Parallax
+  records how your head and hands move (nothing else), to build better arms for people without one.
 - **Arm layers** (v0.12.0): on top of the turning arms: punch to reach, slam both hands to jump, hold
   the triggers pointing up to climb, and faster swings push harder. Elbows stay bent and only a
   held trigger holds on. Try them in Test my arms: Run, Climb, Tag, Tunnel. Update the SteamVR driver

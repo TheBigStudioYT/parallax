@@ -8,6 +8,7 @@ extern "C" {
 }
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <utility>
@@ -212,6 +213,32 @@ std::vector<uint8_t> JoyCons::stopRecording() {
     return std::exchange(record_, {});
 }
 
+void JoyCons::record(int side, const uint8_t* d, size_t n) {
+    if (!recording_) return;
+    const uint32_t us = uint32_t((nowSeconds() - recordStart_) * 1e6);
+    for (int i = 0; i < 4; ++i) record_.push_back(uint8_t(us >> (8 * i)));
+    record_.push_back(uint8_t(side));
+    record_.insert(record_.end(), d, d + std::min<size_t>(n, 49));
+    record_.resize(record_.size() + 49 - std::min<size_t>(n, 49));
+}
+
+std::string JoyCons::calibrationText() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::string s;
+    char b[64];
+    for (const Fusion& f : fusion_) {
+        auto three = [&](const char* name, const float* v) {
+            std::snprintf(b, sizeof(b), " %s %.6g %.6g %.6g", name, double(v[0]), double(v[1]), double(v[2]));
+            s += b;
+        };
+        three("gyro0", f.gyroOrigin), three("gyro", f.gyroScale), three("bias", f.bias);
+        three("acc0", f.accOrigin), three("ps4acc", f.accScale), three("acc", f.jcAccScale);
+        std::snprintf(b, sizeof(b), " range %g |", double(f.accRange));
+        s += b;
+    }
+    return s;
+}
+
 void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
     // A reply to "read SPI flash" (0x10): address at 15..18, length 19, data from 20.
     if (n >= 46 && d[0] == 0x21 && d[14] == 0x10 && (d[13] & 0x80)) {
@@ -237,12 +264,7 @@ void JoyCons::handleReport(int side, const uint8_t* d, size_t n) {
     st.look[0] = side == 1 ? v[0] : 0;
     st.look[1] = side == 1 ? v[1] : 0;
 
-    if (recording_) {
-        const uint32_t us = uint32_t((nowSeconds() - recordStart_) * 1e6);
-        for (int i = 0; i < 4; ++i) record_.push_back(uint8_t(us >> (8 * i)));
-        record_.push_back(uint8_t(side));
-        record_.insert(record_.end(), d, d + 49);
-    }
+    record(side, d, 49);
 
     Fusion& f = fusion_[side];
     for (int k = 0; k < 3; ++k) {  // three samples, 5 ms apart
@@ -464,6 +486,7 @@ void JoyCons::handlePs4Report(int side, const uint8_t* d, size_t n, bool bt) {
     Fusion& f = fusion_[side];
     st.connected = true;
     st.ps4 = true;
+    record(side + 2, c, size_t(d + n - c));
     st.time = GetTickCount64();
     const int level = c[29] & 0x0F;  // 0..10 (11 = full, on the cable)
     st.battery = std::clamp((level * 4 + 5) / 10, 0, 4);
