@@ -4,9 +4,12 @@
 #include <cmath>
 
 namespace {
+constexpr float kPi = 3.14159265f;
 constexpr float kArmLevel = 0.61f;    // controller level: the arm hangs 35 degrees below ahead
 constexpr float kSitLevel = 0.87f;    // ... and 50 degrees when sitting...
 constexpr float kSitting = 2.7f;      // ... where each degree counts this many times more
+constexpr float kUpFrom = 0.30f, kUpMore = 1.6f;  // rad: tipped up more than 17 degrees, each degree
+                                                  // counts this much more: all the way up at about 45
 constexpr float kArmLonger = 1.18f;   // a pulling arm's length over shoulder height: how long it sweeps the ground
 constexpr float kArmLift = 0.105f;    // rad: swinging this far forward lifts the hand...
 constexpr float kArmPlant = 0.07f;    // ... and this far back puts it down again
@@ -25,6 +28,8 @@ constexpr float kFindFast = 2.5f, kFindSlow = 0.6f, kPress = 0.02f;  // m/s
 constexpr float kHandLag = 0.02f;     // s
 constexpr float kSettle = 0.05f, kSettlePress = 0.15f;  // s, m/s: follow you if touching nudged you back
 constexpr float kFindTime = 0.30f;    // s: by then it's on something, or there's nothing there
+constexpr float kOverhead = -1.0f, kOverheadOut = 0.22f;  // rad: pointing about 38 degrees up; m in front, at most
+constexpr float kForget = 6.0f;       // s after which a wall is taken to be gone
 constexpr float kClimbOff = 0.12f;    // m back, clear of the wall, on the way up
 constexpr float kClimbLift = 0.35f;   // rad: hangs on by this hand until the other one has touched
 constexpr float kPushSlow = 2.0f, kPushFast = 9.0f;   // rad/s: gentle and hard swings...
@@ -35,8 +40,8 @@ float ease(float time, float dt) { return 1 - std::exp(-dt / time); }
 
 void TurnArm::update(int hand, const Input& in, float dt) {
     const float gain = in.gain * (in.sitting ? kSitting : 1.0f), level = in.sitting ? kSitLevel : kArmLevel;
-    if (!started_ || sat_ != in.sitting) started_ = true, sat_ = in.sitting, lastAngle_ = level + gain * in.tip, lastTip_ = in.tip, rate_ = 0;
-    angle = std::clamp(level + gain * in.tip, -1.6f, 2.9f);
+    if (!started_ || sat_ != in.sitting) started_ = true, sat_ = in.sitting, lastAngle_ = std::clamp(level + gain * in.tip, -kPi / 2, 2.9f), lastTip_ = in.tip, rate_ = 0;
+    angle = std::clamp(level + gain * (in.tip - (in.sitting ? 0.0f : kUpMore) * std::max(0.0f, -in.tip - kUpFrom)), -kPi / 2, 2.9f);
     rate_ += ((angle - lastAngle_) / dt - rate_) * ease(0.03f, dt);
     tipRate += ((in.tip - lastTip_) / dt - tipRate) * ease(0.03f, dt);
     lastTip_ = in.tip;
@@ -71,13 +76,15 @@ void TurnArm::update(int hand, const Input& in, float dt) {
     thrust *= std::clamp(1.0f - (std::fabs(tipRate) - 3.0f) / 3.0f, 0.0f, 1.0f);
     if (!in.on.reach || onGround) stretch_ -= stretch_ * ease(0.05f, dt);
     else stretch_ = std::clamp(stretch_ + thrust * kStretchGain * dt, -0.15f, kStretchMax) * std::exp(-dt / (thrust > 0 ? 3.0f : 0.45f));
-    bend_ += ((holding || climbing ? 1.0f : kTucked) - bend_) * ease(holding ? 0.03f : 0.06f, dt);
+    // Reaching up unfolds it as well, trigger or not: up to the longest it gets.
+    const float up = std::clamp(-angle / 1.2f, 0.0f, 1.0f);
+    bend_ += ((holding || climbing ? 1.0f : kTucked + (1 - kTucked) * up) - bend_) * ease(holding ? 0.03f : 0.06f, dt);
     // Brushed against something without pulling: off it at once, so it can't hold you.
     if (in.touched && !holding) dodge_ = std::min(dodge_ + kDodge, kDodgeMost);
     dodge_ -= dodge_ * ease(kDodgeTime, dt);
 
     const float full = std::max(0.3f, in.shoulder - in.ground) * kArmLonger * std::max(in.reach, 0.85f);
-    const float length = std::min(full * bend_ + stretch_, kFurthest);
+    const float length = std::min(full * bend_ + stretch_ + std::max(0.0f, kFurthest - full) * up, kFurthest);
     float out = length * std::cos(arm);
     y = in.shoulder - length * std::sin(arm);
 
@@ -92,30 +99,34 @@ void TurnArm::update(int hand, const Input& in, float dt) {
     if (!holding) extra_ -= extra_ * ease(0.07f, dt);
     lastAngle_ = arm;
 
+    wallAge_ += dt;
     if (climbing) {
         if (holding) {
-            if (held_ == 0) contact_ = false;
+            if (held_ == 0) contact_ = false, overhead_ = angle < kOverhead && wallAge_ > kForget && !missed_;
             held_ += dt;
-            const float find = climbOut_ < std::max(kClimbNear, wall_ - 0.02f) ? kFindFast : kFindSlow;
+            // Straight above you: the hand stays up there and only then feels its way forward.
+            const float find = overhead_ ? kFindSlow : climbOut_ < std::max(kClimbNear, wall_ - 0.02f) ? kFindFast : kFindSlow;
             if (in.touched && !contact_) {
                 // The real hand trails this one a little (VrControl smooths it): without
                 // taking that back it would keep pushing after it has touched.
-                contact_ = true;
+                contact_ = true, missed_ = false, wallAge_ = 0;
                 wall_ = climbOut_ -= find * kHandLag;
             }
             since_ = contact_ ? since_ + dt : 0;
-            const float speed = contact_ ? (since_ < kSettle ? kSettlePress : kPress) : held_ > kFindTime ? kPress : find;
-            climbOut_ = std::min(climbOut_ + speed * dt, kClimbFar);
+            const float speed = contact_ ? (since_ < kSettle ? kSettlePress : kPress) : held_ > (overhead_ ? 1.0f : kFindTime) ? kPress : find;
+            climbOut_ = std::min(climbOut_ + speed * dt, overhead_ && !contact_ ? std::max(kOverheadOut, climbOut_) : kClimbFar);
             letGo_ = climbOut_ - kClimbOff;
         } else {
+            if (held_ > 0 && overhead_) missed_ = !contact_;
             held_ = 0;
             climbOut_ += (letGo_ - climbOut_) * ease(0.03f, dt);
         }
         out = climbOut_;
         y = std::max(y - extra_, holding ? in.ground - 0.015f : in.ground + kHover);  // (never through the floor: that throws you up)
     } else {
-        climbOut_ = letGo_ = std::min(out, kClimbNear);
-        wall_ = 0;
+        climbOut_ = letGo_ = std::clamp(out, 0.0f, kClimbNear);
+        if (wallAge_ > kForget) wall_ = 0;
+        if (!in.pressing) missed_ = false;
         held_ = 0;
         out -= extra_;
         const float touch = in.ground - 0.015f;
@@ -124,7 +135,9 @@ void TurnArm::update(int hand, const Input& in, float dt) {
         else if (y < touch) y = touch + 0.15f * (y - touch);  // a push lifts you a little
     }
     if (!holding && !climbing) out *= 1 - dodge_ / kFurthest;
-    // The elbow stays bent, whatever the layers add.
+    // The elbow stays bent, whatever the layers add. A hand on a wall keeps its hold: it reaches
+    // less high there instead of coming away.
+    if (climbing) y = std::min(y, in.shoulder + std::sqrt(std::max(0.0f, kFurthest * kFurthest - out * out)));
     const float drop = in.shoulder - y, most = std::sqrt(std::max(0.0f, kFurthest * kFurthest - drop * drop));
     out = std::clamp(out, -most, most);
     side = (hand == 0 ? -0.22f : 0.22f) + out * std::sin(in.heading);

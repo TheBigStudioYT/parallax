@@ -42,7 +42,7 @@ void scenes(const char* folder) {
     save("1run", GorillaSim::Run, 9, [=](int h, float t) { Pad p; p.tip = t < 3 ? swing(t, h, .8f, 15, 28) : t < 6 ? swing(t - 3, h, 1.4f, 32, 28) : 28 - 32 * std::cos(3.1416f * h) * std::exp(-4 * (t - 6)); return p; });
     save("2jump", GorillaSim::Run, 6, [=](int h, float t) { Pad p; p.tip = t < 2 ? swing(t, h, 1.1f, 28, 28) : 8; for (float s : {2.6f, 4.2f}) if (t > s && t < s + .25f) p.down = (s < 3 ? 2.2f : 4.f) * std::sin(3.1416f * (t - s) / .25f), p.tip = 8 + 30 * std::sin(3.1416f * (t - s) / .25f); return p; });
     save("3climb", GorillaSim::Climb, 9, [=](int h, float t) { Pad p; p.tip = swing(t, h, .9f, 35, -25); p.turn = 6 * std::sin(1.9f * t + h); p.trig = t > .4f + .3f * h; return p; });
-    save("4tag", GorillaSim::Tag, 7, [=](int h, float t) { Pad p; p.trig = false; const float u = std::fmod(t + .45f * h, .9f); p.thrust = u < .36f ? 2 * std::sin(6.2832f * u / .36f) : 0; p.tip = (now->target[1] - now->body[1] < .5f ? -15.f : -27.f); return p; });
+    save("4tag", GorillaSim::Tag, 7, [=](int h, float t) { Pad p; p.trig = false; const float u = std::fmod(t + .45f * h, .9f); p.thrust = u < .36f ? 2 * std::sin(6.2832f * u / .36f) : 0; p.tip = (now->target[1] - now->body[1] < .5f ? -14.f : -21.f); return p; });
     save("5tunnel", GorillaSim::Tunnel, 7, [=](int h, float t) { Pad p; p.tip = swing(t, h, .9f, 25, 30); p.turn = -now->body[0] * 60 + 7 * std::sin(1.9f * t + h); return p; });
 }
 int main(int argc, char** argv) {
@@ -54,18 +54,19 @@ int main(int argc, char** argv) {
         const Result a = run(GorillaSim::Run, noPower, 12, walk), b = run(GorillaSim::Run, all, 12, walk);
         printf("  %.1f   %.1f / %.1f    backward %.2f, up %.2f\n", hz, -a.sim.body[2] / 12, -b.sim.body[2] / 12, b.back, b.up);
     }
-    for (float hz : {.4f, .6f, .8f, 1.f, 1.3f, 1.6f}) {  // with wobbly hands, 5 different ones
+    for (int big = 0; big < 2; ++big) for (float hz : {.4f, .6f, .8f, 1.f, 1.3f, 1.6f}) {  // with wobbly hands, 5 different ones
+        const float mid = big ? -25.f : -15.f, amp = big ? 35.f : 28.f;  // up to 60 degrees, or a comfortable 43
         double sum[2] = {0, 0}, least = 99;
         for (int seed = 0; seed < 5; ++seed) {
             auto climb = [=](int h, float t) { Pad p; const float a = 6.2832f * hz * t + 3.1416f * h, k = seed + 2.f * h;
-                p.tip = -25 - 35 * std::cos(a) + 1.5f * std::sin(23 * t + k) + .5f * std::sin(51 * t + k); p.turn = 9 * std::sin(1.9f * t + k) + 5 * std::sin(3.7f * t + 2 * k); p.trig = t > .4f + .3f * h; return p; };
+                p.tip = mid - amp * std::cos(a) + 1.5f * std::sin(23 * t + k) + .5f * std::sin(51 * t + k); p.turn = 9 * std::sin(1.9f * t + k) + 5 * std::sin(3.7f * t + 2 * k); p.trig = t > .4f + .3f * h; return p; };
             ArmLayers off; off.climb = false; const float a = run(GorillaSim::Climb, off, 10, climb).sim.highest, b = run(GorillaSim::Climb, all, 10, climb).sim.highest;
             sum[0] += a / 5, sum[1] += b / 5, least = std::min(least, double(b));
         }
-        printf("climbing, %.1f swings a second, 10 s: %.1f m without, %.1f m with the climb layer (worst %.1f; wall %.0f m)\n", hz, sum[0], sum[1], least, GorillaSim::kWallTop);
+        printf("climbing, up to %.0f degrees, %.1f swings a second, 10 s: %.1f m without, %.1f m with the climb layer (worst %.1f; wall %.0f m)\n", amp - mid, hz, sum[0], sum[1], least, GorillaSim::kWallTop);
     }
     for (float v : {1.f, 1.5f, 2.5f}) {  // punches by turns: out and back in 0.36 s, every 0.9 s
-        auto punch = [=](int h, float t) { Pad p; p.trig = false; const float u = std::fmod(t + .45f * h, .9f); p.thrust = u < .36f ? v * std::sin(6.2832f * u / .36f) : 0; p.tip = (now->target[1] - now->body[1] < .5f ? -15.f : -27.f) + 3 * std::sin(5 * t); return p; };
+        auto punch = [=](int h, float t) { Pad p; p.trig = false; const float u = std::fmod(t + .45f * h, .9f); p.thrust = u < .36f ? v * std::sin(6.2832f * u / .36f) : 0; p.tip = (now->target[1] - now->body[1] < .5f ? -14.f : -21.f) + 3 * std::sin(5 * t); return p; };
         ArmLayers off; off.reach = false; const Result a = run(GorillaSim::Tag, off, 10, punch), b = run(GorillaSim::Tag, all, 10, punch);
         printf("punching at %.1f m/s: reaches %.2f m, %d tags; without the layer %.2f m, %d tags\n", v, b.farOut, b.sim.hits, a.farOut, a.sim.hits);
     }
@@ -73,6 +74,21 @@ int main(int argc, char** argv) {
         const Result b = run(GorillaSim::Run, all, 4, [=](int, float t) { Pad p; p.tip = 5; p.down = t > 1 && t < 1.25f ? v * std::sin(3.1416f * (t - 1) / .25f) : 0; return p; });
         printf("slam at %.1f m/s: %d jump(s), %.2f m high, %.1f m along, %.2f backward\n", v, b.jumps, b.sim.highest, -b.sim.body[2], b.back);
     }
+    // Reaching up: how high above the head (1.1 m) each angle gets you.
+    auto heights = [&](const char* how, bool trig) {
+        printf("%s, pointing up", how);
+        for (float up : {0.f, 10.f, 20.f, 30.f, 40.f, 50.f, 60.f, 80.f}) {
+            TurnArm a; TurnArm::Input in; in.gorilla = true; in.on = all; in.sitting = sitting;
+            for (int i = 0; i < 400; ++i) { in.tip = -up / 57.3f * std::min(1.f, i / 100.f), in.pressing = trig && i > 120; a.update(1, in, .0035f); }
+            printf("  %.0f: %+.0f", up, 100 * (a.y - 1.1f));
+        }
+        puts(" cm from the head");
+    };
+    for (float up : {25.f, 35.f, 45.f, 60.f}) {  // point up, then press: where does the hand go?
+        TurnArm a; TurnArm::Input in; in.gorilla = true; in.on = all; float y0 = 0, x0 = 0;
+        for (int i = 0; i < 300; ++i) { in.tip = -up / 57.3f * std::min(1.f, i / 60.f); in.pressing = i >= 200; if (i == 199) y0 = a.y, x0 = a.ahead; a.update(1, in, .0035f); if (i == 230) printf("pointing %.0f up, 0.1 s after pressing: hand moved %+.0f cm up, %+.0f cm forward (now %+.0f cm from the head, %.0f ahead)\n", up, 100 * (a.y - y0), 100 * (a.ahead - x0), 100 * (a.y - 1.1f), 100 * a.ahead); }
+    }
+    heights("no trigger", false); heights("trigger", true); sitting = true; heights("sitting, no trigger", false); heights("sitting, trigger", true); sitting = false;
     // Your list.
     for (float amp : {10.f, 15.f, 20.f, 30.f}) {
         const Result e = run(GorillaSim::Run, all, 10, [=](int h, float t) { Pad p; p.tip = 28 - amp * std::cos(6.2832f * 1.2f * t + 3.1416f * h); return p; });

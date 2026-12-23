@@ -48,7 +48,10 @@ private:
     bool started_ = false, sat_ = false;
     float turn_ = 0;      // while holding the furthest pull, else the furthest back up
     float lastAngle_ = 0, lastTip_ = 0;
-    float wall_ = 0;      // m in front where it last touched something
+    float wall_ = 0;      // m in front where it last touched something...
+    float wallAge_ = 9;   // ... and how long ago (s)
+    bool overhead_ = false;  // took hold pointing steeply up, with no wall known: a branch?
+    bool missed_ = false;    // there was nothing: look for a wall next time
     float letGo_ = 0;     // m in front, once it lets go
     float rate_ = 0;      // rad/s the arm turns
     float best_ = 0;      // the fastest it has turned in this pull

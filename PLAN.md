@@ -647,3 +647,13 @@ The user's right wrist hasn't been measured, so whether this was the cause is no
 Sitting mode (user's idea: tables, cafes): each degree counts 2.7 times more, the middle of a swing
 is just below level, short pokes reach, and a flick up of both wrists jumps (nothing to hit).
 Simulated: 11 degrees either way runs at 4.1 m/s (standing 0.4); shaky hands held still move 0 m.
+
+### v0.14.1: reaching all the way up
+Reported: can't reach up. Straight up needed the controller tipped 83 degrees, and without the
+trigger the arm kept its tucked length: 45 degrees up reached eye level, 19 cm above the head at most.
+- Beyond 17 degrees up each degree counts 2.6 times, and the arm unfolds: 45 degrees up is now
+  51 cm above the head, trigger or not (sitting: 35).
+- A trigger pressed while pointing steeply up keeps the hand up there (a branch) instead of sending
+  it 60 cm forward to find a wall; if it touches nothing, the next grab looks for a wall.
+Flat-wall climbing (simulated, wobbly hands): 2.6-5.1 m on average, before 3.3-4.2: less even.
+Running, jumping, tunnel, sitting: unchanged. Not simulated: hanging from a branch.
