@@ -12,6 +12,7 @@ add_executable(parallax-host WIN32
     src/swing.cpp
     src/posemap.cpp
     src/turnarm.cpp
+    src/realarm.cpp
     src/questlog.cpp
     src/questpage.cpp
     src/posepage.cpp

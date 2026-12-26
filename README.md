@@ -80,6 +80,8 @@ zip).
   when you push, and launches are gentler.
 - **Mic overlay** (v0.8.14): a mic button and a level meter in the top-right corner while
   the controls are on. Click it or press Ctrl+M to mute / unmute your mic for voice chat.
+- **Real arms** (v0.15.0): Joy-Cons and PS4 controllers put your hands where real hands were when
+  their controllers were turned the same way, learnt from play with a real headset.
 - **Sitting mode** (v0.14.0): small wrist swings are enough, for playing at a table. Flick both wrists
   up to jump. Card 5 > Mode, or in Test my arms.
 - **Record motion** (v0.13.0): if you have a Quest, play Gorilla Tag through SteamVR while Parallax

@@ -82,6 +82,12 @@ void Launcher::closePoses() {
     if (pose_.startedVr) vr_.stop();
 }
 
+const wchar_t* Launcher::armStyleName() const {
+    if (armStyle_ == VrControl::kArmsReal) return L"Arms: real";
+    if (armStyle_ == VrControl::kArmsTurning) return L"Arms: turning";
+    return joycons_.kind() == JoyCons::kKindPs4 ? L"Arms: classic" : L"Arms: copy moves";
+}
+
 // Leaving with poses that aren't saved?
 void Launcher::leavePoses() {
     if (!pose_.open || !pose_.changed || !pose_.map.has(0, PoseMap::Rest)) return;
@@ -112,10 +118,10 @@ void Launcher::poseCommand(int id) {
     }
     if (id == IdArmTest) { openArmTest(); return; }
     if (id == IdArmStyle || id == IdArmTurn || id == IdArmSit) {
-        if (id == IdArmStyle) turnArms_ = !turnArms_;
+        if (id == IdArmStyle) armStyle_ = (armStyle_ + 2) % 3;  // real, turning, the older ones
         else if (id == IdArmSit) sitting_ = !sitting_;
         else turnGain_ = (turnGain_ + 1) % kTurnGainCount;
-        vr_.setTurnArms(turnArms_, kTurnGains[turnGain_], layers_, sitting_);
+        vr_.setTurnArms(armStyle_, kTurnGains[turnGain_], layers_, sitting_);
         saveSettings();
         return;
     }
@@ -123,7 +129,7 @@ void Launcher::poseCommand(int id) {
     if (id >= IdLayerReach && id <= IdLayerPower) {
         bool& on = id == IdLayerReach ? layers_.reach : id == IdLayerJump ? layers_.jump : id == IdLayerClimb ? layers_.climb : layers_.power;
         on = !on;
-        vr_.setTurnArms(turnArms_, kTurnGains[turnGain_], layers_, sitting_);
+        vr_.setTurnArms(armStyle_, kTurnGains[turnGain_], layers_, sitting_);
         saveSettings();
         return;
     }
@@ -273,7 +279,7 @@ void Launcher::savePoseReport() {
                   int(joycons_.state(0).connected), int(joycons_.state(1).connected));
     char arms[256];
     std::snprintf(arms, sizeof(arms), "Parallax arms report 1\nps4 %d turning %d turn %.2f arm-drop %.2f\ntime | per hand: on buttons w x y z angle heading > x y z touching | body\n",
-                  int(joycons_.kind() == JoyCons::kKindPs4), int(turnArms_), double(kTurnGains[turnGain_]), double(vr_.armDrop()));
+                  int(joycons_.kind() == JoyCons::kKindPs4), armStyle_, double(kTurnGains[turnGain_]), double(vr_.armDrop()));
     const std::string out = pose_.arms ? arms + pose_.report : head + pose_.map.save() + "\ntime | per hand: age across down near turn > x y z touching | body | fps\n" + pose_.report;
     PWSTR dl = nullptr;
     std::wstring name;
@@ -471,7 +477,7 @@ void Launcher::drawArmTest(float x0, float w, float h) {
         }
         const wchar_t* names[4] = {L"Reach", L"Jump", L"Climb", L"Speed push"};
         const bool ons[4] = {layers_.reach, layers_.jump, layers_.climb, layers_.power};
-        for (int i = 0; i < 4 && turnArms_; ++i) {
+        for (int i = 0; i < 4 && turnArms(); ++i) {
             const float l = x0 + 4 * (bw + 8) + 24 + float(i) * (lw + 8);
             const D2D1_RECT_F r = rect(l, y, l + lw, y + 34);
             fill(r, hover_ == IdLayerReach + i ? kPanelHover : kPanel, 17);
@@ -500,13 +506,18 @@ void Launcher::drawArmTest(float x0, float w, float h) {
             text(L"not connected", rect(box.left + 14, box.bottom - 24, box.right - 14, box.bottom - 4), fSmall_, kCoral);
             continue;
         }
-        if (turnArms_) {
+        if (turnArms()) {
             const int turned = int(std::lround(vr_.armHeading(k)));
             const std::wstring way = std::abs(turned) < 8 ? L"points ahead" : L"points " + std::to_wstring(std::abs(turned)) + (turned > 0 ? L"\u00B0 right" : L"\u00B0 left");
             text(way, rect(box.right - 110, box.top + 8, box.right - 6, box.top + 28), fSmall_, std::abs(turned) > 30 ? kYellow : kMuted);
         }
         const float angle = vr_.armAngle(k) / 57.29578f;
-        const D2D1_POINT_2F to = D2D1::Point2F(from.x + arm * std::cos(angle), std::min(from.y + arm * std::sin(angle), floor));
+        D2D1_POINT_2F to = D2D1::Point2F(from.x + arm * std::cos(angle), std::min(from.y + arm * std::sin(angle), floor));
+        if (armStyle_ == VrControl::kArmsReal) {  // where the hand really is
+            const float shoulder = 0.82f, scale = (floor - from.y) / std::max(0.2f, shoulder - ground);
+            to = D2D1::Point2F(std::clamp(from.x - hand[k][2] * scale, box.left + 12, box.right - 12),
+                               std::clamp(from.y + (shoulder - hand[k][1]) * scale, box.top + 30, floor));
+        }
         brush_->SetColor(D2D1::ColorF(0x75625A));
         target_->DrawLine(from, to, brush_, 12, round_);
         target_->FillEllipse(D2D1::Ellipse(from, 10, 10), brush_);
@@ -539,12 +550,12 @@ void Launcher::drawArmTest(float x0, float w, float h) {
     else if (s.test == GorillaSim::Tag) status = L"Point at the ball and punch.";
     else if (!triggers[0] && !triggers[1]) status = std::wstring(L"Hold ") + both + (s.test == GorillaSim::Climb ? L" while pointing up." : L", then swing by turns."), color = kYellow;
     else status = s.test == GorillaSim::Climb ? L"Pull one down while the other reaches up." : L"Good. Keep the triggers held and keep swinging.";
-    if (turnArms_ && pad[0].connected && pad[1].connected && std::fabs(vr_.armHeading(0) - vr_.armHeading(1)) > 35)
+    if (turnArms() && pad[0].connected && pad[1].connected && std::fabs(vr_.armHeading(0) - vr_.armHeading(1)) > 35)
         status = L"Your hands point different ways. Hold both forward, side by side, and click Recenter.", color = kYellow;
     text(status, rect(card.left + 24, card.top + 46, bl - 16, card.top + 70), fBodyStrong_, color);
-    if (!turnArms_) how = L"The turning arms are off: this shows the older ones. Switch at the right to compare.";
+    if (!turnArms()) how = L"The turning arms are off: this shows the older ones. Switch at the right to compare.";
     else if (s.test == GorillaSim::Climb)
-        how = L"1. Run up to the wall.\n2. Point both controllers up and hold the triggers: your hands hold on to what's in front.\n3. Pull one down "
+        how = L"1. Run up to the wall.\n2. Point a controller up, then press and hold its trigger: that hand holds on to what's in front. Do the same with the other.\n3. Pull one down "
               L"while the other goes up, over and over.\n\nIn the game your hands feel for the wall with the controller's buzz. That needs the "
               L"new driver: Virtual headset, card 1, Update driver. Trees and corners are easier than flat walls.";
     else if (s.test == GorillaSim::Tunnel)
@@ -560,7 +571,7 @@ void Launcher::drawArmTest(float x0, float w, float h) {
               L"controller).\n2. Hold the triggers. Tip one down and toward you while the other comes back up. Small swings are enough; slow ones creep, fast ones "
               L"launch.\n3. Point left or right to steer.\n4. Slam both hands down together to jump: harder = higher.\nWithout a trigger your hands "
               L"never hold on to anything.";
-    if (turnArms_ && sitting_) {
+    if (turnArms() && sitting_) {
         if (s.test == GorillaSim::Run || s.test == GorillaSim::Tunnel)
             how = L"Sitting: rest your elbows or wrists where it's comfortable, and only turn your wrists.\n1. Hold both level, pointing at the screen, and "
                   L"click Recenter.\n2. Hold the triggers and rock your wrists up and down by turns, about 10 degrees each way. Faster and bigger = "
@@ -577,7 +588,7 @@ void Launcher::drawArmTest(float x0, float w, float h) {
     button(rect(bl, card.top + 12, right, card.top + 44), L"Recenter", IdArmRecenter, true);
     swprintf(b, 96, L"Arm turn %.4gx", double(kTurnGains[turnGain_]));
     button(rect(bl, card.top + 50, right, card.top + 82), b, IdArmTurn, false);
-    button(rect(bl, card.top + 88, right, card.top + 120), turnArms_ ? L"Arms: turning" : ps4 ? L"Arms: classic" : L"Arms: copy moves", IdArmStyle, false);
+    button(rect(bl, card.top + 88, right, card.top + 120), armStyleName(), IdArmStyle, false);
     button(rect(bl, card.top + 126, right, card.top + 158), sitting_ ? L"Mode: sitting" : L"Mode: standing", IdArmSit, false);
     button(rect(bl, card.top + 164, right, card.top + 196), L"Back to the start", IdPoseReset, false);
     button(rect(bl, card.top + 202, right, card.top + 234), L"Save a report", IdPoseReport, false);

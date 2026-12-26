@@ -42,9 +42,9 @@ constexpr float kTileH = 170;
 constexpr float kGap = 20;
 constexpr float kGridTop = 140;
 
-const wchar_t* kVersion = L"v0.14.1";
+const wchar_t* kVersion = L"v0.15.0";
 // Lets Update read the version of a downloaded copy.
-__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.14.1";
+__attribute__((used)) volatile const char kVersionMark[] = "PARALLAX_VERSION=0.15.0";
 const wchar_t* kRepoUrl = L"https://github.com/TheBigStudioYT/parallax";
 const wchar_t* kDevModeHelpUrl = L"https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/";
 const wchar_t* kToolsTermsUrl = L"https://developer.android.com/studio/terms";
@@ -1294,14 +1294,21 @@ void Launcher::loadSettings() {
         joySet_.armDrop = std::clamp(readF(L"ArmLowerOffset", 0.35f), 0.0f, 1.0f);
         applyJoySettings();
     }
-    turnArms_ = GetPrivateProfileIntW(L"JoyCon", L"TurnArms", 1, library::settingsFile().c_str()) != 0;
+    armStyle_ = int(GetPrivateProfileIntW(L"JoyCon", L"ArmStyle", 9, library::settingsFile().c_str()));
+    const bool newArms = armStyle_ > VrControl::kArmsReal;  // the first start with them: their own settings
+    if (newArms) armStyle_ = VrControl::kArmsReal;
     turnGain_ = std::clamp(int(GetPrivateProfileIntW(L"JoyCon", L"TurnGain", 2, library::settingsFile().c_str())), 0, kTurnGainCount - 1);
     {
         const int on = int(GetPrivateProfileIntW(L"JoyCon", L"Layers", 15, library::settingsFile().c_str()));
         layers_ = {(on & 1) != 0, (on & 2) != 0, (on & 4) != 0, (on & 8) != 0};
     }
     sitting_ = GetPrivateProfileIntW(L"JoyCon", L"Sitting", 0, library::settingsFile().c_str()) != 0;
-    vr_.setTurnArms(turnArms_, kTurnGains[turnGain_], layers_, sitting_);
+    if (newArms) {
+        turnGain_ = 1;
+        joySet_.armDrop = 0.35f;
+        applyJoySettings();
+    }
+    vr_.setTurnArms(armStyle_, kTurnGains[turnGain_], layers_, sitting_);
     joycons_.setKind(GetPrivateProfileIntW(L"JoyCon", L"Controller", 0, library::settingsFile().c_str()));
     micOverlay_ = GetPrivateProfileIntW(L"VR", L"MicOverlay", 1, library::settingsFile().c_str()) != 0;
     gorillaSetting_ = std::clamp(int(GetPrivateProfileIntW(L"JoyCon", L"GorillaMode", 0, library::settingsFile().c_str())), 0, 2);
@@ -1344,7 +1351,7 @@ void Launcher::saveSettings() {
         WritePrivateProfileStringW(L"JoyCon", L"StickDeadZone", std::to_wstring(joySet_.deadZone).c_str(), file.c_str());
     }
     WritePrivateProfileStringW(L"JoyCon", L"Aim", std::to_wstring(vr_.joyAim()).c_str(), library::settingsFile().c_str());
-    WritePrivateProfileStringW(L"JoyCon", L"TurnArms", turnArms_ ? L"1" : L"0", library::settingsFile().c_str());
+    WritePrivateProfileStringW(L"JoyCon", L"ArmStyle", std::to_wstring(armStyle_).c_str(), library::settingsFile().c_str());
     WritePrivateProfileStringW(L"JoyCon", L"Sitting", sitting_ ? L"1" : L"0", library::settingsFile().c_str());
     WritePrivateProfileStringW(L"JoyCon", L"Layers",
                                std::to_wstring(layers_.reach * 1 + layers_.jump * 2 + layers_.climb * 4 + layers_.power * 8).c_str(),
@@ -2203,7 +2210,13 @@ void Launcher::drawVr(float x0, float w, float h) {
         text(ps4 ? line(L"Left hand (green light)", L) + L"\n" + line(L"Right hand (magenta light)", R)
                  : line(L"Left Joy-Con", L) + L"\n" + line(L"Right Joy-Con", R),
              rect(c5.left + 26, c5.top + 54, c5.right - 220, c5.top + 98), fSmallWrap_, any ? kInk : kMuted);
-        if (turnArms_)
+        if (armStyle_ == VrControl::kArmsReal)
+            text(L"Your hands go where real hands go: learnt from someone playing with a real headset, from only how the controllers turn. "
+                 L"Rest with your elbows bent, controllers level, and swing like you would in VR: hold both triggers, reach forward, pull down and "
+                 L"back. Punch to reach, slam both hands down to jump, point up and hold to climb. Try it in Test my arms. Mode: sitting makes "
+                 L"small wrist swings enough.",
+                 rect(c5.left + 26, c5.top + 100, c5.right - 220, c5.top + 184), fSmallWrap_, kInk);
+        else if (turnArms())
             text(L"Only turning counts: your hand swings around your shoulder like the end of an arm. Hold it level: the hand "
                  L"is in front. Tip it down: the hand is on the ground. Tip it further, toward you: the hand is behind you. To "
                  L"run, hold both triggers and swing by turns, faster = harder. Punch to reach further, slam both hands down to jump, "
@@ -2222,14 +2235,14 @@ void Launcher::drawVr(float x0, float w, float h) {
                    L"L/R grip, left stick moves, right stick turns and looks, Home = game menu (hold: recentre), "
                    L"Capture recentres, SR/SL laser up/down, left D-pad down/right: arms lower/higher. Gorilla Tag "
                    L"mode: hold ZR/ZL and swing back to push off.",
-             rect(c5.left + 26, c5.top + (turnArms_ ? 166 : 100), c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
+             rect(c5.left + 26, c5.top + (turnArms() ? 166 : 100), c5.right - 220, c5.bottom - 10), fSmallWrap_, kMuted);
         button(rect(c5.right - 196, c5.top + 56, c5.right - 24, c5.top + 92), L"Recenter", IdJoyRecenter, false);
         wchar_t jaim[64];
         swprintf(jaim, 64, L"Laser angle %d\u00B0", vr_.joyAim());
         button(rect(c5.right - 196, c5.top + 100, c5.right - 24, c5.top + 136), jaim, IdJoyAim, false);
         button(rect(c5.right - 196, c5.top + 144, c5.right - 24, c5.top + 180), L"Settings\u2026", IdJoySettings, false);
         button(rect(c5.right - 196, c5.top + 188, c5.right - 24, c5.top + 224),
-               turnArms_ ? L"Arms: turning" : ps4 ? L"Arms: classic" : L"Arms: copy moves", IdArmStyle, false);
+               armStyleName(), IdArmStyle, false);
         wchar_t turnText[64];
         swprintf(turnText, 64, L"Arm turn %.4gx", kTurnGains[turnGain_]);
         button(rect(c5.right - 196, c5.top + 232, c5.right - 24, c5.top + 268), turnText, IdArmTurn, false);

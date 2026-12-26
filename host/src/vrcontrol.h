@@ -70,9 +70,13 @@ public:
     // Turning arms (turnarm.h). Off: Joy-Cons copy how far you move, PS4 pads reach by
     // tipping. `gain`: how many degrees the arm swings for each one you turn.
     // `sitting`: small wrist turns are enough (at a table).
-    void setTurnArms(bool on, float gain, ArmLayers layers, bool sitting = false) {
+    // Real arms (realarm.h): like the turning ones, but the hand goes where real hands went, by
+    // a recording of real play, when their controllers were turned that way.
+    enum ArmStyle { kArmsCopy = 0, kArmsTurning = 1, kArmsReal = 2 };
+    void setTurnArms(int style, float gain, ArmLayers layers, bool sitting = false) {
+        realArms_ = style == kArmsReal;
         sitting_ = sitting;
-        turnArms_ = on, turnGain_ = std::clamp(gain, 0.75f, 3.0f);
+        turnArms_ = style != kArmsCopy, turnGain_ = std::clamp(gain, 0.75f, 3.0f);
         layers_ = layers;
     }
     // Where that arm points now, in degrees: 0 = ahead, 90 = down, 180 = behind. Any thread.
@@ -165,7 +169,10 @@ private:
     std::atomic<int> joyAim_{20};
     std::atomic<bool> gorilla_{false};
     std::atomic<float> armDrop_{0.35f};
-    std::atomic<bool> turnArms_{true};
+    std::atomic<bool> turnArms_{true}, realArms_{false};
+    // How far below the head the controllers' hands reach the ground. Real play pushed off 73 to
+    // 80 cm below; the arm lower offset (0.35) was set for the turning arms.
+    float controllerGround() const { return handDrop_ + armDrop_ - (realArms_ ? 0.13f : 0.0f); }
     std::atomic<float> turnGain_{1.5f};
     std::atomic<ArmLayers> layers_{ArmLayers{}};
     std::atomic<bool> sitting_{false};

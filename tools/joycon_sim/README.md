@@ -44,3 +44,8 @@ of `openvr_api.dll` (`C:\\quest.txt`: 0 = no SteamVR, 1 = headset on, 2 = taken 
 
 Loose wrists (v0.14.0): `wrist_test.cpp` runs with one wrist that rolls and tips past straight down
 (`wrist_test.exe seconds case`).
+
+Real arms (v0.15.0): `quest_fit/realfit.py` (run in its folder, with the headset recording as
+`recording.txt`; needs numpy) writes `host/src/realarm_data.h` and `play.csv`. `replay_test.cpp` plays that
+by the game's rules; `gen_quest.py` turns it into raw Joy-Con and DualShock reports for `cam_test gorilla
+nocam` (`TURN=2` real arms, `LAYERS` 1 reach + 2 jump + 4 climb + 8 power). Recordings stay out of the repository.

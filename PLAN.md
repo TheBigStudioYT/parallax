@@ -657,3 +657,22 @@ trigger the arm kept its tucked length: 45 degrees up reached eye level, 19 cm a
   it 60 cm forward to find a wall; if it touches nothing, the next grab looks for a wall.
 Flat-wall climbing (simulated, wobbly hands): 2.6-5.1 m on average, before 3.3-4.2: less even.
 Running, jumping, tunnel, sitting: unchanged. Not simulated: hanging from a branch.
+
+### v0.15.0: real arms, learnt from a real headset
+The user recorded 345 s of Gorilla Tag with a Quest (Steam; hands tracked 98%). Measured:
+- Hands rest about 30 cm below the head and 25 cm in front; pushes land 73-80 cm below, last 0.2 s, and
+  go from 25 cm in front to 12 (left) or 32 cm (right) behind; hands reach 3 to 8 m/s.
+- Shoulder to hand: 36-39 cm typically, 66-70 at most. The turning arms used 60 to 80: too straight.
+- From the controller's turning alone a quadratic curve finds the hand within 10-13 cm (typical, on
+  halves it wasn't fitted to); small neural networks and motion sensors did no better.
+Real arms (realarm.h, turnarm.cpp; the default; Arms button for the older two) use that curve. A hand
+holds the ground while it is low and going back, and hands over smoothly, so nothing drags.
+Replaying the recording as raw sensor reports (gen_quest.py, cam_test with TURN=2) found two more bugs:
+- Joy-Con and DualShock tilt came loose in hard swings (right hand 10-16 degrees off, 30-45 at worst):
+  levelling needs calm moments. Now the averaged push of a second or two is taken as up: 3-4 degrees.
+  This is likely the right hand the user kept reporting: it swung about twice as hard as the left.
+- The climb layer grabbed in ordinary swings with the triggers held. Real arms climb only from a
+  trigger pressed while pointing up.
+45 s of real play, new against v0.14: left 93% against 61% (how well back-and-forth speed matches), right 89%
+against 17%; typical miss 14 cm against 36 and 52. The curve saw this same recording, and it is one
+person's play. Weaker than before: gentle walking (30 degree swings 1.9 m/s, before 2.8), flat walls (2-4.6 m in 10 s).

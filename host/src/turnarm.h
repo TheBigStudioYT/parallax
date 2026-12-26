@@ -32,6 +32,11 @@ public:
         // of a swing is just below level, so nothing has to reach down to the table.
         bool sitting = false;
         ArmLayers on;
+        // Real arms: the hand's place from the head (right, up, back), from realArm(). The arm
+        // above is then only used for climbing.
+        bool real = false;
+        float place[3] = {0, 0, 0};
+        float push = 1;         // how much further each pull along the ground goes than the hand
     };
     void update(int hand, const Input& in, float dt);
 
@@ -44,6 +49,9 @@ public:
     bool grips() const { return holding && climbing && contact_; }
 
 private:
+    bool real(float dt, const Input& in);  // is the hand pulling along the ground?
+    float place_[3] = {0, 0, 0};           // in.place, smoothed: controllers report in steps
+    bool placed_ = false;
     bool pressed_ = false;
     bool started_ = false, sat_ = false;
     float turn_ = 0;      // while holding the furthest pull, else the furthest back up
@@ -55,6 +63,11 @@ private:
     float letGo_ = 0;     // m in front, once it lets go
     float rate_ = 0;      // rad/s the arm turns
     float best_ = 0;      // the fastest it has turned in this pull
+    float lastBack_ = 0, backRate_ = 0, pulled_ = 0;  // real arms: m, m/s, m pulled so far
+    float heldBack_ = 0;
+    float letGoFor_ = 9;  // s
+    float bestBack_ = 0, ahead_ = 0;  // ahead_: how far the push got ahead of the hand (m)
+    bool pulling_ = false;
     float dodge_ = 0;     // m pulled in, after brushing against something
     float bend_ = 1;      // 1 = straight
     float stretch_ = 0;   // m, from punching
@@ -70,7 +83,8 @@ private:
 class JumpSense {
 public:
     // Downward speed of each hand (m/s). Returns 0, or how strong: just over 0 to 1.
-    float update(const float down[2], bool triggers, double now);
+    // `fast`: slower than this (m/s) isn't a slam.
+    float update(const float down[2], bool triggers, double now, float fast = 1.5f);
     static float flickSpeed(float tipRate) { return -tipRate / 2.0f; }
 
 private:

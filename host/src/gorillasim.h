@@ -115,9 +115,9 @@ private:
     // Just further than a bent arm reaches: left, right, low and high by turns.
     void nextTarget() {
         const int n = hits % 4;
-        target[0] = body[0] + (n % 2 ? 0.26f : -0.26f);
+        target[0] = body[0] + (n % 2 ? 0.18f : -0.18f);
         target[1] = body[1] + (n < 2 ? 0.42f : 0.72f);
-        target[2] = body[2] - 0.80f;
+        target[2] = body[2] - 0.72f;
     }
 
     float last_[2][3] = {};

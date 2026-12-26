@@ -125,6 +125,7 @@ private:
         bool biasLearnt = false;    // any estimate yet
         bool tableLearnt = false;   // an estimate from lying still
         bool started = false;
+        float up[3] = {0, 1, 0};    // the push on the hand (g), averaged over a second or two, in the world
         float integral[3] = {};     // slow gyro offset correction while playing (rad/s)
         // The gyro calibration stored in the Joy-Con (SPI flash): zero point (raw counts)
         // and degrees a second per count. Until it's read: 0 and the nominal 0.070.

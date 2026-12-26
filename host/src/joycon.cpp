@@ -36,6 +36,14 @@ void qnorm(float q[4]) {
     for (int i = 0; i < 4; ++i) q[i] = n > 0 ? q[i] / n : (i == 0 ? 1.0f : 0.0f);
 }
 // v' = q^-1 v q: a world vector seen from the body.
+void toWorld(const float q[4], const float v[3], float out[3]) {
+    const float qc[4] = {q[0], -q[1], -q[2], -q[3]}, p[4] = {0, v[0], v[1], v[2]};
+    float t[4], r[4];
+    qmul(q, p, t);
+    qmul(t, qc, r);
+    out[0] = r[1], out[1] = r[2], out[2] = r[3];
+}
+
 void toBody(const float q[4], const float v[3], float out[3]) {
     const float qc[4] = {q[0], -q[1], -q[2], -q[3]}, p[4] = {0, v[0], v[1], v[2]};
     float t[4], r[4];
@@ -123,6 +131,7 @@ void JoyCons::fuse(Fusion& f, const float accRaw[3], const float gyroRaw[3], flo
             f.q[0] = std::sqrt((1 + c) / 2);
             for (int i = 0; i < 3; ++i) f.q[i + 1] = al > 1e-6f ? axisV[i] / al * s : 0;
             qnorm(f.q);
+            f.up[0] = f.up[2] = 0, f.up[1] = 1;
             f.started = true;
             return;
         }
@@ -150,11 +159,29 @@ void JoyCons::fuse(Fusion& f, const float accRaw[3], const float gyroRaw[3], flo
             f.integral[i] = std::clamp(f.integral[i] + ki * err[i] * dt, -0.1f, 0.1f);  // at most ~6 dps
         const float w[3] = {gyro[0] + kp * err[0] + f.integral[0], gyro[1] + kp * err[1] + f.integral[1],
                             gyro[2] + kp * err[2] + f.integral[2]};
-        const float dq[4] = {0, w[0] * dt * 0.5f, w[1] * dt * 0.5f, w[2] * dt * 0.5f};
+        // The turn over this sample, exactly (a hard swing turns 6 degrees in one).
+        const float half = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]) * dt * 0.5f;
+        const float part = half > 1e-6f ? std::sin(half) / half * dt * 0.5f : dt * 0.5f;
+        const float dq[4] = {std::cos(half), w[0] * part, w[1] * part, w[2] * part};
         float t[4];
         qmul(f.q, dq, t);
-        for (int i = 0; i < 4; ++i) f.q[i] += t[i];
+        std::copy(t, t + 4, f.q);
+
+        // The nudge above needs calm moments, and hard swings have none: a right hand in real
+        // play ended up 25 degrees tilted. But however a hand swings about, it stays with you,
+        // so its pushes cancel out: averaged over a second or two what is left is gravity, and
+        // that should point up.
+        float push[3];
+        toWorld(f.q, acc, push);
+        for (int i = 0; i < 3; ++i) f.up[i] += (push[i] - f.up[i]) * dt / 1.5f;
+        const float n = std::max(0.3f, std::sqrt(f.up[0] * f.up[0] + f.up[1] * f.up[1] + f.up[2] * f.up[2]));
+        const float tx = -f.up[2] / n * dt * 0.5f, tz = f.up[0] / n * dt * 0.5f;
+        const float level[4] = {1, tx, 0, tz};
+        qmul(level, f.q, t);
+        std::copy(t, t + 4, f.q);
         qnorm(f.q);
+        const float ux = f.up[0], uy = f.up[1], uz = f.up[2];  // (the average turns with it)
+        f.up[0] = ux - 2 * tz * uy, f.up[1] = uy + 2 * (tz * ux - tx * uz), f.up[2] = uz + 2 * tx * uy;
     }
 }
 

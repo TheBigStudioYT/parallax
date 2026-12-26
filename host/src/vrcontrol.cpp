@@ -1,4 +1,5 @@
 #include "vrcontrol.h"
+#include "realarm.h"
 
 // mingw's HID headers lack extern "C".
 extern "C" {
@@ -317,7 +318,7 @@ void placeBlend(int h, const PoseMap::Blend& b, float g, float ground, float out
 bool VrControl::handsNow(float out[2][3], float& ground) const {
     if (!running_) return false;
     const bool pads = joycons_.load() && (joycons_.load()->state(0).connected || joycons_.load()->state(1).connected);
-    ground = kHeadHeight - handDrop_ - (pads || gorilla_ ? armDrop_.load() : 0.0f);
+    ground = kHeadHeight - (pads ? controllerGround() : handDrop_ + (gorilla_ ? armDrop_.load() : 0.0f));
     std::lock_guard<std::mutex> lock(nowMutex_);
     std::memcpy(out, now_, sizeof(now_));
     return true;
@@ -767,12 +768,12 @@ void VrControl::loop() {
             float down[2] = {-jc[0].vel[1], -jc[1].vel[1]};
             if (sitting_) for (int h = 0; h < 2; ++h) down[h] = JumpSense::flickSpeed(turnArm[h].tipRate);
             const bool held = (jc[0].buttons & JoyCons::kZL) && (jc[1].buttons & JoyCons::kZR);
-            if (const float power = jumpSense.update(down, held, nowTime); power > 0) jumpStart = nowTime, jumpPower = power;
+            if (const float power = jumpSense.update(down, held, nowTime, realArms_ && !sitting_ ? 2.0f : 1.5f); power > 0) jumpStart = nowTime, jumpPower = power;
         }
         const double jumpTime = nowTime - jumpStart;
         const bool jumping = jumpTime < kJumpSet + kJumpPush;
         if (jumping) {
-            const float ground = headHeight - handDrop_ - armDrop_ - 0.015f;
+            const float ground = headHeight - controllerGround() - 0.015f;
             const float depth = kJumpLeast + (kJumpMost - kJumpLeast) * jumpPower;
             const float f = std::clamp(float((jumpTime - kJumpSet) / kJumpPush), 0.0f, 1.0f);
             for (int h = 0; h < 2; ++h) {
@@ -803,7 +804,18 @@ void VrControl::loop() {
                 in.thrust = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
                 in.gorilla = gorilla_;
                 in.pressing = in.gorilla && (jc[h].buttons & (h == 0 ? JoyCons::kZL : JoyCons::kZR));
-                in.ground = headHeight - handDrop_ - armDrop_;
+                in.ground = headHeight - controllerGround();
+                if ((in.real = realArms_)) {
+                    const RealGain g = realGain(turnGain_, sitting_);
+                    const float turn[4] = {local.w, local.x, local.y, local.z}, up[3] = {0, 1, 0};
+                    float big[4], f[3], u[3];
+                    biggerTurn(turn, g.turn, big);
+                    const Quat q = {big[0], big[1], big[2], big[3]};
+                    rotate(q, fwd, f);
+                    rotate(q, up, u);
+                    realArm(h, f, u, in.place);
+                    in.push = g.push;
+                }
                 in.shoulder = headHeight - 0.28f;
                 in.reach = reach;
                 in.gain = turnGain_;
@@ -1127,7 +1139,7 @@ void VrControl::loop() {
             std::memcpy(now_, hand, sizeof(now_));
             if (testing_ && nowTime - lastTest >= 1 / 90.0) {
                 const bool pads = jcHand[0] || jcHand[1];
-                test_.step(hand, headHeight - handDrop_ - (pads || gorilla_ ? armDrop_.load() : 0.0f),
+                test_.step(hand, headHeight - (pads ? controllerGround() : handDrop_ + (gorilla_ ? armDrop_.load() : 0.0f)),
                            std::min(float(nowTime - lastTest), 0.03f));
                 lastTest = nowTime;
                 for (int h = 0; h < 2; ++h) {

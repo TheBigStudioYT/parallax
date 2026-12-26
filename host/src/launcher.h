@@ -287,10 +287,12 @@ private:
     void openPoses();
     void openArmTest();
     void drawArmTest(float x0, float w, float h);
-    bool turnArms_ = true;  // controllers: rotation swings the arm round the shoulder
+    int armStyle_ = VrControl::kArmsReal;
+    bool turnArms() const { return armStyle_ != VrControl::kArmsCopy; }  // placed by turning only
+    const wchar_t* armStyleName() const;
     ArmLayers layers_;      // what is added to them
     bool sitting_ = false;  // at a table: small swings do the same
-    int turnGain_ = 2;      // index into kTurnGains
+    int turnGain_ = 1;      // index into kTurnGains
     static constexpr float kTurnGains[] = {1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f};
     static constexpr int kTurnGainCount = 6;
     void closePoses();
